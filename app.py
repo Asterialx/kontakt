@@ -41,6 +41,10 @@ class Problem(Exception):
     pass
 
 
+class DepositRefundFound(Problem):
+    pass
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -174,9 +178,15 @@ def credit(case_id, case, client=None):
     payment = tool(client, case_id, "get_payment", {"id": payment_id})
     if not matches(payment, payment_id, case["deposit"]) or payment.get("status") != "succeeded":
         raise Problem("Мастерской нужно проверить платёж за диагностику.")
-    result = tool(client, case_id, "get_refunds_list", {"payment_id": payment_id})
-    if result.get("items") != [] or result.get("next_cursor"):
-        raise Problem("Мастерской нужно проверить возвраты по диагностике.")
+    result = tool(client, case_id, "get_refunds", {"payment_id": payment_id})
+    refunds = result.get("items")
+    if isinstance(refunds, list) and any(
+        isinstance(refund, dict) and refund.get("payment_id") == payment_id
+        and isinstance(refund.get("id"), str) and refund["id"] for refund in refunds
+    ):
+        raise DepositRefundFound("По предоплате за диагностику найден возврат. Проверьте сумму зачёта.")
+    if refunds != [] or result.get("next_cursor") not in (None, ""):
+        raise ValueError("MCP не подтвердил отсутствие возвратов.")
     return case["deposit"]
 
 
@@ -194,7 +204,7 @@ def budget_scope(line):
     return None
 
 
-def budget_reply(case, line):
+def budget_reply(case_id, case, line):
     normalized = line.lower().replace("ё", "е")
     previous = case.get("clarification")
     scope = budget_scope(normalized)
@@ -220,9 +230,16 @@ def budget_reply(case, line):
         case["clarification"] = estimate
         return reply + " Лимит относится ко всей стоимости или к доплате?"
     case.pop("clarification", None)
+    if scope == "due" and due is None:
+        try:
+            paid = credit(case_id, case, MCPClient(TOKEN))
+        except Problem as error:
+            return reply + " " + str(error)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return reply + " Не удалось проверить диагностику. Попробуйте позже."
+        due = max(0, total - paid)
+        reply += f" С зачётом диагностики доплата — {format_price(due)}."
     amount = due if scope == "due" else total
-    if amount is None:
-        return reply + " Для расчёта доплаты сначала нужно проверить платёж за диагностику."
     if amount > estimate["limit"]:
         return reply + " В указанный лимит сумма не укладывается. Хотите изменить выбор работ?"
     return reply + " Сумма укладывается в ваш лимит. Если вы выбираете эту работу, напишите об этом прямо."
@@ -236,7 +253,7 @@ def message(case_id, case, rev, data):
         raise Problem("Введите сообщение.")
     if len(case["messages"]) > 120:
         raise Problem("Достигнут лимит сообщений заявки.")
-    reply = budget_reply(case, line)
+    reply = budget_reply(case_id, case, line)
     if reply is not None:
         case.pop("draft", None)
         case["state"] = "OPEN"
@@ -248,10 +265,11 @@ def message(case_id, case, rev, data):
     try:
         decision = classify(line, facts, case["messages"][-8:], AI_KEY, MODEL)
         intent, evidence = decision.get("intent"), decision.get("evidence")
+        model_reply = decision.get("reply")
         if not isinstance(intent, str):
             intent = "unknown"
     except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
-        intent, evidence = "unavailable", None
+        intent, evidence, model_reply = "unavailable", None, None
     ids = {item["id"] for item in case["items"]}
     if re.search(r"\b(если|лимит|улож\w*|при условии|не дороже|бюджет|до\s+\d)\b", line.lower()):
         intent = "clarify"
@@ -270,6 +288,8 @@ def message(case_id, case, rev, data):
     else:
         case.pop("draft", None)
         case["state"] = "OPEN"
+    if isinstance(model_reply, str) and 2 <= len(model_reply.strip()) <= 600 and intent not in {"select", "unavailable"}:
+        reply = model_reply.strip()
     if intent == "unavailable":
         reply = "Сейчас возникла проблема с обработкой сообщения. Попробуйте ещё раз."
     if chosen:
@@ -282,7 +302,7 @@ def message(case_id, case, rev, data):
                 raise Problem("Зачёт покрывает выбранные работы. Мастерской нужно проверить расчёт.")
         except Problem as error:
             reply = str(error)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             reply = "Не удалось проверить диагностику. Попробуйте повторить выбор работ позже."
         else:
             case["draft"] = {"id": uuid4().hex, "items": items, "evidence": evidence,
@@ -303,10 +323,14 @@ def append_message(case_id, case, rev, line, reply, intent):
 def receipt_args(contact, draft):
     if re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", contact):
         customer = {"email": contact}
-    elif re.fullmatch(r"\+?[1-9][0-9]{9,14}", contact):
-        customer = {"phone": contact.lstrip("+")}
     else:
-        raise Problem("Укажите email или телефон для чека.")
+        digits = re.sub(r"[\s().-]+", "", contact).lstrip("+")
+        if len(digits) == 11 and digits.startswith("8"):
+            digits = "7" + digits[1:]
+        if re.fullmatch(r"[1-9][0-9]{9,14}", digits):
+            customer = {"phone": digits}
+        else:
+            raise Problem("Укажите email или телефон для чека.")
     profile = PROFILE["receipt"]
     remaining_credit = draft["credit"]
     items = []
@@ -344,17 +368,26 @@ def confirm(case_id, case, rev, data):
             "description": f"Ремонт {case_id[:8]} · попытка {attempt[:12]}"}
     client = None
     if MODE == "live":
+        try:
+            client = MCPClient(TOKEN)
+            paid = credit(case_id, case, client)
+        except DepositRefundFound as error:
+            case["state"] = "REVIEW"
+            case["review_reason"] = str(error)
+            del case["draft"]
+            update(case_id, rev, case, "deposit_refund_review", {"reason": str(error)})
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise Problem("Не удалось проверить диагностику. Повторите подтверждение позже.") from None
+        if paid != draft["credit"]:
+            raise Problem("Зачёт изменился. Запросите актуальный расчёт.")
         if PROFILE["receipt"]["enabled"]:
             args["receipt"] = receipt_args(field(data, "contact", 150), draft)
         try:
-            client = MCPClient(TOKEN)
             client.prepare("create_payment", args)
             client.prepare("get_payment", {"id": ""})
-            paid = credit(case_id, case, client)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise Problem("Не удалось подготовить платёж. Схему MCP и доступ нужно проверить.")
-        if paid != draft["credit"]:
-            raise Problem("Зачёт изменился. Запросите актуальный расчёт.")
     case["confirmed"] = draft
     case["attempt"] = {"id": attempt, "description": args["description"]}
     case["state"] = "PAYMENT_CREATION_UNKNOWN"
@@ -406,7 +439,8 @@ def check(case_id, case, rev):
 
 
 def view(case_id, case, rev):
-    return {**{k: v for k, v in case.items() if k not in {"deposit_id", "shop_id"}}, "id": case_id, "rev": rev}
+    private = {"deposit_id", "shop_id", "review_reason"}
+    return {**{k: v for k, v in case.items() if k not in private}, "id": case_id, "rev": rev}
 
 
 def workshop():
@@ -424,7 +458,7 @@ def workshop():
             if case["state"] == "PAID":
                 listing.update(order=case["order"], confirmed=case["confirmed"])
             listing.update(id=row["id"], create_calls=sum(e["event"] == "create_payment" for e in events),
-                           attempt=case.get("attempt"))
+                           attempt=case.get("attempt"), review_reason=case.get("review_reason"))
             listings.append(listing)
     return listings
 

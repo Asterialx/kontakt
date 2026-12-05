@@ -2,13 +2,17 @@
 
 const app = document.querySelector("#app");
 let profile;
+let currentScreen;
+let currentRoute;
+let navigation = 0;
+history.scrollRestoration = "manual";
 const fmt = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB",
   minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const times = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const rub = kopecks => fmt.format(kopecks / 100);
 const statuses = {
   OPEN: "Диалог", DRAFT: "На подтверждении", PENDING: "Ждёт оплаты",
-  PAID: "Оплачено", CANCELED: "Платёж отменён", REVIEW: "Проверка мастерской",
+  PAID: "Оплачено", CANCELED: "Платёж отменён", REVIEW: "На проверке",
   PAYMENT_CREATION_UNKNOWN: "Результат уточняется"
 };
 const tones = { PAID: "paid", PENDING: "pending", CANCELED: "pending" };
@@ -31,6 +35,15 @@ const h = (tag, text) => el(tag, { textContent: text });
 const code = text => el("code", { textContent: text });
 const art = (name, width, height = width) => el("img", { src: "/assets/" + name + ".svg",
   alt: "", width, height });
+
+function disclosure(title, className, ...content) {
+  return el("details", { className: "disclosure " + className },
+    el("summary", { className: "disclosure-summary" },
+      el("span", { className: "disclosure-icon", ariaHidden: "true" }),
+      span(title),
+      el("span", { className: "disclosure-chevron", ariaHidden: "true" })),
+    ...content);
+}
 
 function button(text, fn, className = "secondary") {
   const control = el("button", { textContent: text, type: "button", className });
@@ -56,12 +69,70 @@ function notify(error) {
   region.textContent = error.message;
 }
 
+async function openPage(href, { push = true, focus = true } = {}) {
+  const url = new URL(href, location.href);
+  const request = ++navigation;
+  const caseId = url.pathname.match(/^\/c\/([a-f0-9]{32})$/)?.[1];
+  const section = url.pathname === "/workshop" ? "workshop" : "client";
+  app.setAttribute("aria-busy", "true");
+  try {
+    let screen = currentScreen;
+    if (url.pathname !== currentRoute) {
+      screen = el("div", { className: "screen" });
+      if (caseId) await client(caseId, screen);
+      else if (section === "workshop") await workshop(screen);
+      else await landing(screen);
+    }
+    if (request !== navigation) return;
+    if (push && url.href !== location.href) {
+      history.replaceState({ scrollY: window.scrollY }, "");
+      history.pushState({ scrollY: 0 }, "", url);
+    }
+    if (screen !== currentScreen) {
+      currentScreen = screen;
+      currentRoute = url.pathname;
+      app.replaceChildren(screen);
+    }
+    screen.showLocation?.(url);
+    for (const link of document.querySelectorAll("nav [data-section]")) {
+      if (link.dataset.section === section) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    const heading = [...screen.querySelectorAll("h1")].find(node => !node.closest("[hidden]"));
+    document.title = profile.name + " · " + (heading?.textContent || "Приёмная");
+    if (focus && heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+    window.scrollTo({ top: push ? 0 : (history.state?.scrollY || 0), behavior: "instant" });
+    if (url.hash === "#estimate") screen.querySelector("#estimate")?.scrollIntoView();
+  } finally {
+    if (request === navigation) app.removeAttribute("aria-busy");
+  }
+}
+
+document.addEventListener("click", event => {
+  const link = event.target.closest("a[href]");
+  if (!link || link.target || link.hasAttribute("download") || event.defaultPrevented ||
+      event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const url = new URL(link.href);
+  if (url.origin !== location.origin || url.hash ||
+      !/^(?:\/|\/workshop|\/c\/[a-f0-9]{32})$/.test(url.pathname)) return;
+  event.preventDefault();
+  if (url.href !== location.href) openPage(url).catch(notify);
+});
+window.addEventListener("popstate", () => {
+  if (location.hash === "#estimate" && location.pathname === currentRoute) return;
+  openPage(location.href, { push: false }).catch(notify);
+});
+
 function intro(title, subtitle) {
   return el("div", { className: "intro" }, h("h1", title), subtitle);
 }
 
 function caseIntro(title, item) {
-  return intro(title, el("p", { className: "case-meta" }, span(item.device), code(item.id.slice(0, 8))));
+  return intro(title, el("p", { className: "case-meta" }, span(item.device),
+    span("Заявка"), code(item.id.slice(0, 8))));
 }
 
 function status(state, label = statuses[state]) {
@@ -90,18 +161,18 @@ function progress(active, compact = false) {
     ...(compact ? [p("Этап " + (active + 1) + " из 5 · " + steps[active], "stage-caption")] : []));
 }
 
-async function landing() {
-  app.className = "landing shell";
-  app.append(intro("Приёмная мастерской", p(profile.subtitle)));
+async function landing(screen) {
+  screen.classList.add("landing", "shell");
+  screen.append(intro("Приёмная мастерской", p(profile.subtitle)));
   if (profile.mode !== "mock") {
-    app.append(p("Откройте ссылку на вашу заявку, выданную мастерской."));
+    screen.append(p("Откройте ссылку на вашу заявку, выданную мастерской."));
     return;
   }
-  app.append(el("section", { className: "landing-panel" }, h("h2", "Демо ремонта ноутбука"),
-    p("Уточните диагноз и выберите работу. Мастерская получит наряд после проверки оплаты."),
+  screen.append(el("section", { className: "landing-panel" }, h("h2", "Проверить со стороны клиента"),
+    p("Откройте готовую заявку: спросите о диагнозе, выберите ремонт и проверьте тестовую оплату."),
     button("Открыть демо-чат", async () => {
       const result = await api("/api/c", { ...profile.demo, rules: profile.rules, demo: true });
-      location.assign("/c/" + result.id);
+      await openPage("/c/" + result.id);
     }, "primary")));
 }
 
@@ -128,11 +199,18 @@ function row(container, item = {}) {
     name.readOnly = keyword.readOnly = price.readOnly = Boolean(source.value);
     fields.classList.toggle("has-catalog", Boolean(source.value));
   };
+  const syncRemove = () => {
+    const onlyOne = container.children.length <= 1;
+    for (const btn of container.querySelectorAll(".remove")) btn.disabled = onlyOne;
+  };
   source.value = item.catalog_id || "";
   fill(catalog.find(entry => entry.id === source.value) || item);
   source.onchange = () => fill(catalog.find(entry => entry.id === source.value) || {});
-  fields.querySelector("button").onclick = () => { if (container.children.length > 1) fields.remove(); };
+  fields.querySelector("button").onclick = () => {
+    if (container.children.length > 1) { fields.remove(); syncRemove(); }
+  };
   container.append(fragment);
+  syncRemove();
 }
 
 function orderSummary(item) {
@@ -146,24 +224,34 @@ function orderSummary(item) {
         status("PAID", item.mode === "mock" ? "Оплачено в симуляторе" : "Оплачено ЮKassa"))));
 }
 
-async function workshop() {
-  app.className = "shell workspace";
+async function workshop(screen) {
+  screen.classList.add("shell", "workspace");
   const demo = profile.mode === "mock" ? profile.demo : {};
   const rows = el("div", { className: "rows" });
   (demo.items || [{}]).forEach(item => row(rows, item));
+  const depositInput = input("Оплаченная диагностика, ₽", "deposit", demo.deposit ? demo.deposit / 100 : "");
+  Object.assign(depositInput.querySelector("input"), { type: "number", min: "0", step: "0.01", placeholder: "0" });
   const form = el("form", { className: "side work-form" }, h("h2", "Новая заявка"),
     input("Устройство", "device", demo.device), input("Диагноз мастера", "diagnosis", demo.diagnosis, true),
     el("div", { className: "section-head" }, h("h3", "Работы"),
       button("+ Добавить", () => { if (rows.children.length < 8) row(rows); }, "quiet")),
     rows,
-    input("Оплаченная диагностика, ₽", "deposit", demo.deposit ? demo.deposit / 100 : ""),
+    depositInput,
     ...(profile.mode === "live" ? [input("ID платежа за диагностику", "deposit_id")] : []),
     input("Правило оплаты", "rules", profile.rules, true),
     el("button", { type: "submit", className: "primary", textContent: "Создать заявку" }));
-  const outcome = el("p", { role: "status", className: "form-outcome" });
+  const outcome = el("div", { role: "status", className: "form-outcome" });
   const errors = el("p", { role: "alert", className: "error" });
   form.append(outcome, errors);
   const list = el("div");
+  const audit = el("tbody");
+  const details = disclosure("Журнал платежей", "audit",
+    el("div", { className: "audit-content" },
+      el("table", { className: "audit-table", ariaLabel: "Запросы на создание платежей" },
+        el("thead", {}, el("tr", {},
+          ...["Заявка", "Статус", "Запросы на создание"].map(label =>
+            el("th", { scope: "col", textContent: label })))),
+        audit)));
   async function refresh() {
     const cases = await api("/api/workshop");
     const paid = cases.filter(item => item.order);
@@ -171,17 +259,23 @@ async function workshop() {
       el("thead", {}, el("tr", {}, ...["Заказ", "Устройство и неисправность", "Статус", "Сумма"]
         .map(label => el("th", { scope: "col", textContent: label })))),
       el("tbody", {}, ...cases.map(item => el("tr", {},
-        el("td", { className: "case-number" }, a(item.id.slice(0, 8), "/c/" + item.id)),
+        el("td", { className: "case-number" }, el("a", { href: "/c/" + item.id,
+          textContent: item.id.slice(0, 8), ariaLabel: "Открыть чат заявки " + item.id.slice(0, 8) })),
         el("td", {}, el("strong", { textContent: item.device }), p(item.diagnosis || "", "hint")),
         el("td", {}, status(item.state, item.clarifying ? "Уточнение" : statuses[item.state]),
-          p("create_payment: " + item.create_calls, "hint log-count"),
-          ...(item.state === "PAYMENT_CREATION_UNKNOWN" && item.attempt ?
-            [p(item.attempt.description, "hint")] : [])),
+          ...(item.review_reason ? [p(item.review_reason, "hint")] : [])),
         el("td", { className: "amount" }, item.due == null ? "—" : rub(item.due))))));
-    list.replaceChildren(el("section", {},
-      el("div", { className: "section-head" }, h("h2", "Все заявки"), button("Обновить", refresh, "quiet")),
-      ...(cases.length ? [el("div", { className: "table-wrap", tabIndex: 0 }, table)] :
-        [p("Заявок пока нет.", "hint")]), ...paid.map(orderSummary)));
+    audit.replaceChildren(...cases.map(item => el("tr", {},
+      el("th", { scope: "row" }, el("a", { href: "/c/" + item.id,
+        textContent: item.id.slice(0, 8), ariaLabel: "Открыть чат заявки " + item.id.slice(0, 8) })),
+      el("td", {}, status(item.state, item.clarifying ? "Уточнение" : statuses[item.state]),
+        ...(item.attempt ? [p(item.attempt.description, "audit-reference")] : [])),
+      el("td", { className: "audit-count" },
+        el("strong", { textContent: item.create_calls }),
+        span(item.mode === "mock" ? "Симулятор" : "ЮKassa", "audit-mode")))));
+    list.replaceChildren(...(cases.length ? [el("div", { className: "table-wrap", tabIndex: 0 }, table)] :
+      [p("Пока заявок нет. Создайте первую справа или прокрутите до формы на телефоне.", "hint")]),
+      ...paid.map(orderSummary), ...(cases.length ? [details] : []));
   }
   form.onsubmit = async event => {
     event.preventDefault();
@@ -194,12 +288,17 @@ async function workshop() {
         .map(control => [control.name, control.value])));
       for (const item of items) item.cents = Math.round(Number(item.price) * 100);
       const result = await api("/api/c", { ...data, items, deposit: Math.round(Number(data.deposit) * 100) });
-      outcome.replaceChildren(a("Открыть чат клиента", "/c/" + result.id));
+      outcome.replaceChildren(p("Заявка " + result.id.slice(0, 8) + " создана."),
+        a("Открыть чат клиента", "/c/" + result.id, "secondary"));
       await refresh();
     } catch (error) { notify(error); } finally { submit.disabled = false; }
   };
-  app.append(el("div", { className: "column" },
-    intro("Заявки", p("Диагностика, согласование и оплата ремонта")), list), form);
+  form.id = "new-case";
+  screen.append(el("div", { className: "column" },
+    intro("Мастерская", p("Создавайте заявки и проверяйте, какие работы оплачены.")),
+    el("div", { className: "section-head" }, h("h2", "Заявки"),
+      el("div", { className: "toolbar" }, a("К форме заявки", "#new-case", "secondary form-jump"),
+        button("Обновить", refresh, "quiet"))), list), form);
   await refresh();
 }
 
@@ -214,8 +313,9 @@ function receipt(state, compact = false) {
   const selected = new Set(items.map(item => item.id));
   const lines = compact ? items : state.items;
   return el("section", { className: "receipt" },
-    el("div", { className: "section-head receipt-head" }, h("h2", "Смета"),
-      status(state.state, state.clarification ? "Уточнение" : statuses[state.state])),
+    el("div", { className: "section-head receipt-head" }, h("h2", estimate ? "Смета" : "Варианты ремонта"),
+      status(state.state, state.clarification ? "Уточнение" :
+        state.state === "OPEN" ? "Выберите работы в чате" : statuses[state.state])),
     el("ul", { className: "receipt-lines" }, ...lines.map(item => {
       const selectedItem = selected.has(item.id);
       const deferred = estimate && !selectedItem;
@@ -240,159 +340,189 @@ function messageBubble(message) {
         textContent: times.format(time) })] : [])));
 }
 
-async function client(id) {
+async function client(id, screen) {
   const apiPath = "/api/c/" + id;
   let state = await api(apiPath);
-  const errors = el("p", { role: "alert", className: "error" });
+  let shownMessages = 0;
+  let busy = false;
+  let displayedDraft;
   const canViewPayment = () => Boolean(state.confirmed && !["OPEN", "DRAFT"].includes(state.state));
-  const isPayment = () => canViewPayment() && new URLSearchParams(location.search).get("view") === "payment";
-  function navigate(payment) {
-    const url = location.pathname + (payment ? "?view=payment" : "");
-    history.pushState(null, "", url);
-    render();
-    window.scrollTo(0, 0);
-  }
+  const selectPayment = payment => openPage("/c/" + id + (payment ? "?view=payment" : ""));
+  const errors = el("p", { role: "alert", className: "error" });
+  const replyStatus = p("", "reply-status");
+  replyStatus.setAttribute("role", "status");
+  const log = el("div", { className: "timeline", role: "log", ariaLabel: "Сообщения", tabIndex: 0 });
+  const progressSlot = el("div", { className: "chat-progress" });
+  const estimate = el("aside", { className: "side estimate", id: "estimate", tabIndex: -1 });
+  const estimateJump = a("Варианты ремонта", "#estimate", "secondary estimate-jump");
+  const caption = p("", "hint");
+  const next = el("div", { className: "next-step" });
+  const contact = el("input", { placeholder: "Email или телефон", maxLength: 150 });
+  const text = el("textarea", { placeholder: "Спросите о ремонте", required: true,
+    maxLength: 1000, rows: 1, ariaLabel: "Сообщение приёмщику" });
+  const send = el("button", { textContent: "↑", type: "submit", className: "send",
+    ariaLabel: "Отправить", title: "Отправить" });
+  const form = el("form", { className: "composer" }, text, send);
+  const scope = el("div", { className: "quick-replies" },
+    button("На всю работу", () => submit("Лимит на всю работу.")),
+    button("На доплату", () => submit("Лимит на доплату.")));
+  const demo = disclosure("Примеры сообщений", "demo-prompts",
+    el("div", { className: "quick-replies" },
+      ...samples.map(([label, sample]) => button(label, () => { text.value = sample; text.focus(); }))));
+  const footer = el("div", { className: "chat-footer" }, scope, demo, replyStatus, form);
+  const chat = el("div", { className: "shell workspace client-workspace" },
+    el("section", { className: "column conversation" },
+      caseIntro("Чат по ремонту", state), progressSlot,
+      el("div", { className: "chat-person" },
+        el("span", { className: "avatar", ariaHidden: "true" }, "М"),
+        el("div", {}, h("h2", "Приёмщик"), caption), estimateJump),
+      log, footer, next), estimate);
+  const payProgress = el("div");
+  const payReceipt = el("div", { className: "side payment-summary" });
+  const payActions = el("section", { className: "pay-actions" });
+  const payHeading = caseIntro("Оплата ремонта", state);
+  const pay = el("div", { className: "payment-view", hidden: true },
+    el("div", { className: "pay-top" }, a("← К чату заявки", "/c/" + id, "back-link"),
+      payHeading, payProgress), payReceipt, payActions);
+  screen.append(chat, pay, errors);
+
+  screen.showLocation = url => {
+    const payment = canViewPayment() && url.searchParams.get("view") === "payment";
+    chat.hidden = payment;
+    pay.hidden = !payment;
+    if (!payment && shownMessages === state.messages.length && log.scrollTop === 0)
+      log.scrollTop = log.scrollHeight;
+  };
+
   async function act(action, data = {}) {
     errors.textContent = "";
     try {
       state = await api(apiPath + "/" + action, data);
     } catch (error) {
-      // Preserve current input unless the server has already advanced the order.
+      // Refresh only if the server advanced the case while the request was in flight.
       try {
         const latest = await api(apiPath);
-        if (latest.rev !== state.rev) { state = latest; render(); }
+        if (latest.rev !== state.rev) { state = latest; update(); }
       } catch { /* The original error remains more useful. */ }
       throw error;
     }
-    if (action === "confirm" && canViewPayment()) navigate(true);
-    else render();
+    update();
+    if (action === "confirm" && canViewPayment() && screen.isConnected) await selectPayment(true);
   }
 
-  function paymentActions() {
-    const panel = el("section", { className: "pay-actions" });
-    if (state.state === "PENDING") {
-      const mock = state.mode === "mock";
-      panel.append(h("h2", mock ? "Тестовая оплата" : "Оплата через ЮKassa"));
-      if (mock) {
-        panel.append(p(state.mock_paid ? "Оплата симулирована. Проверьте статус." :
-          "Тестовый платёж. Списаний не будет.", "hint"));
-        if (!state.mock_paid) panel.append(button("Оплатить " + rub(state.confirmed.due),
-          () => act("simulate"), "primary pay-button"));
-      } else if (state.payment?.url) {
+  async function submit(line) {
+    if (busy) return;
+    busy = true;
+    const restoreFocus = document.activeElement === text || document.activeElement === send;
+    text.readOnly = send.disabled = true;
+    replyStatus.textContent = "Приёмщик отвечает…";
+    try {
+      await act("message", { text: line });
+      text.value = "";
+      if (restoreFocus && !footer.hidden && screen.isConnected) text.focus({ preventScroll: true });
+    } catch (error) { notify(error); }
+    finally {
+      text.readOnly = send.disabled = busy = false;
+      replyStatus.textContent = "";
+    }
+  }
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (text.value.trim() && !busy) void submit(text.value);
+  };
+  text.onkeydown = event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !busy) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  };
+
+  function updatePayment(step) {
+    payProgress.replaceChildren(progress(step, true));
+    payReceipt.replaceChildren(receipt(state, true));
+    payActions.replaceChildren();
+    if (state.state === "PENDING" && state.mode === "mock") {
+      payActions.append(h("h2", "Тестовая оплата"));
+      if (!state.mock_paid) {
+        payActions.append(p("Симуляция без списания денег.", "hint"),
+          button("Симулировать оплату", () => act("simulate"), "primary"));
+      } else {
+        payActions.append(p("Оплата симулирована. Проверьте статус, чтобы мастерская получила наряд.", "hint"),
+          button("Проверить оплату", () => act("check"), "primary"));
+      }
+    } else if (state.state === "PENDING") {
+      payActions.append(h("h2", "Оплата через ЮKassa"));
+      if (state.payment?.url) {
         const link = a("Оплатить " + rub(state.confirmed.due), state.payment.url, "primary pay-button");
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        panel.append(p("После оплаты вернитесь к заявке и проверьте статус.", "hint"), link);
+        payActions.append(p("Оплата откроется в новой вкладке. Затем вернитесь сюда и проверьте статус.", "hint"), link);
+      } else {
+        payActions.append(p("Ссылка пока недоступна. Проверьте статус платежа.", "hint"));
       }
-      panel.append(button("Проверить оплату", () => act("check")));
+      payActions.append(button("Проверить оплату", () => act("check")));
     } else if (state.state === "PAID") {
-      panel.append(h("h2", "Оплата подтверждена"),
+      payActions.append(status("PAID", "Оплата подтверждена"),
         p("Наряд " + state.order.number + " передан в мастерскую."));
     } else {
-      panel.append(h("h2", statuses[state.state]), p("Мастерская проверит состояние платежа.", "hint"),
-        button("Обновить статус", async () => { state = await api(apiPath); render(); }));
+      payActions.append(h("h2", statuses[state.state]),
+        p("Мастерская проверит состояние платежа.", "hint"),
+        button("Обновить статус", async () => { state = await api(apiPath); update(); }));
     }
-    panel.append(button("Вернуться в чат", () => navigate(false)));
-    return panel;
   }
 
-  function clientActions() {
-    const aside = el("aside", { className: "side estimate", id: "estimate" }, receipt(state));
+  function update() {
+    const hasPayment = canViewPayment();
+    const step = state.state === "PAID" ? 4 : hasPayment ? 3 : 2;
+    if (progressSlot.dataset.step !== String(step)) {
+      progressSlot.dataset.step = step;
+      progressSlot.replaceChildren(progress(step));
+    }
+    caption.textContent = state.clarification ? "Уточнение сметы" : "Мастерская " + profile.name;
+    const fresh = state.messages.slice(shownMessages);
+    if (fresh.length) {
+      log.append(...fresh.map(messageBubble));
+      shownMessages = state.messages.length;
+      log.scrollTop = log.scrollHeight;
+    }
+    footer.hidden = hasPayment || state.state === "REVIEW";
+    scope.hidden = state.clarification?.kind !== "budget_scope";
+    demo.hidden = !scope.hidden || state.mode !== "mock" || !state.demo;
+    estimateJump.textContent = state.draft ? "К смете · " + rub(state.draft.due)
+      : hasPayment ? "Платёж" : "Варианты ремонта";
+    estimateJump.href = hasPayment ? "/c/" + id + "?view=payment" : "#estimate";
+    estimate.replaceChildren(receipt(state));
+    next.replaceChildren();
     if (state.state === "DRAFT") {
-      const contact = el("input", { placeholder: "Email или телефон", maxLength: 150 });
-      if (profile.receipt && state.mode === "live") aside.append(el("label", {}, "Контакт для чека", contact));
-      const name = state.draft.items.length === 1 ? state.draft.items[0].name : "выбранные работы";
-      aside.append(button(state.draft.items.length === 1 && name.startsWith("Замена ")
-        ? "Подтвердить замену" : "Подтвердить работы",
-        () => act("confirm", { draft_id: state.draft.id, contact: contact.value }), "primary"));
-      aside.lastElementChild.ariaLabel = "Подтвердить: " + name + " · " + rub(state.draft.due);
-      aside.append(p("Оплата отдельным шагом через ЮKassa", "hint payment-note"));
-    } else if (canViewPayment()) {
-      aside.append(button(state.state === "PENDING" ? "Перейти к оплате" : "Посмотреть платёж",
-        () => navigate(true), "primary"));
+      const draft = state.draft;
+      if (displayedDraft !== draft.id) contact.value = "";
+      displayedDraft = draft.id;
+      if (profile.receipt && state.mode === "live")
+        estimate.append(el("label", {}, "Контакт для чека", contact));
+      const confirm = button("Подтвердить смету · " + rub(draft.due),
+        () => act("confirm", { draft_id: draft.id, contact: contact.value }), "primary");
+      confirm.ariaLabel = confirm.textContent + ". " + draft.items.map(item => item.name).join(", ");
+      estimate.append(confirm, p("Далее — отдельный шаг оплаты.", "hint payment-note"));
+      next.append(a("К смете · " + rub(draft.due), "#estimate", "secondary"));
+    } else if (state.state === "REVIEW" && !hasPayment) {
+      estimate.append(p("Мастерская проверяет доплату.", "hint"));
+    } else if (hasPayment) {
+      const linkText = state.state === "PENDING" ? "К оплате" : "Посмотреть платёж";
+      next.append(status(state.state), a(linkText, "/c/" + id + "?view=payment", "secondary"));
+      estimate.append(a(linkText, "/c/" + id + "?view=payment", "primary"));
     }
-    return aside;
+    if (hasPayment) updatePayment(step);
   }
-
-  function composer() {
-    const footer = el("div", { className: "chat-footer" });
-    const text = el("textarea", { placeholder: "Сообщение", required: true,
-      maxLength: 1000, rows: 1, ariaLabel: "Сообщение приёмщику" });
-    const send = el("button", { textContent: "↑", type: "submit", className: "send",
-      ariaLabel: "Отправить", title: "Отправить" });
-    const form = el("form", { className: "composer" }, text, send);
-    const submit = async line => {
-      send.disabled = true;
-      try { await act("message", { text: line }); } catch (error) { notify(error); }
-      finally { send.disabled = false; }
-    };
-    form.onsubmit = event => {
-      event.preventDefault();
-      if (text.value.trim() && !send.disabled) void submit(text.value);
-    };
-    text.onkeydown = event => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !send.disabled) {
-        event.preventDefault();
-        form.requestSubmit();
-      }
-    };
-    if (state.clarification?.kind === "budget_scope") {
-      footer.append(el("div", { className: "quick-replies" },
-        button("На всю работу", () => submit("Лимит на всю работу.")),
-        button("На доплату", () => submit("Лимит на доплату."))));
-    } else if (state.mode === "mock" && state.demo) {
-      const demo = el("details", { className: "demo-prompts" },
-        el("summary", {}, "Демо-реплики"),
-        el("div", { className: "quick-replies" },
-          ...samples.map(([label, sample]) => button(label, () => { text.value = sample; text.focus(); }))));
-      footer.append(demo);
-    }
-    footer.append(form);
-    return footer;
-  }
-
-  function render() {
-    if (isPayment()) {
-      app.className = "payment-view";
-      const step = state.state === "PAID" ? 4 : 3;
-      app.replaceChildren(el("div", { className: "pay-top" }, caseIntro("Оплата ремонта", state),
-        progress(step, true)), el("div", { className: "side payment-summary" }, receipt(state, true)),
-        errors, paymentActions());
-      return;
-    }
-    app.className = "shell workspace client-workspace";
-    const log = el("div", { className: "timeline", role: "log", ariaLabel: "Сообщения", tabIndex: 0 },
-      ...state.messages.map(messageBubble));
-    const heading = el("div", { className: "chat-intro" }, caseIntro("Согласование ремонта", state),
-      caseIntro("Чат приёмной", state));
-    const quickEstimate = a("Смета" + (state.draft ? " · " + rub(state.draft.due) : ""), "#estimate",
-      "secondary estimate-jump");
-    app.replaceChildren(el("section", { className: "column conversation" },
-      heading, progress(canViewPayment() ? (state.state === "PAID" ? 4 : 3) : 2),
-      el("div", { className: "chat-person" },
-        el("span", { className: "avatar", ariaHidden: "true" }, "М"),
-        el("div", {}, h("h2", "Приёмщик"), p(state.clarification ? "Уточнение сметы" :
-          "Мастерская " + profile.name, "hint")), quickEstimate),
-      log, errors, ...(["OPEN", "DRAFT"].includes(state.state) ? [composer()] : [])),
-      clientActions());
-    log.scrollTop = log.scrollHeight;
-  }
-  window.addEventListener("popstate", render);
-  document.body.classList.add("client-page");
-  render();
+  update();
 }
+
 
 (async () => {
   try {
     profile = await api("/api/profile");
     document.querySelector("#brand").textContent = profile.name;
     document.querySelector("#mode").textContent = profile.mode === "mock" ? "Симулятор ЮKassa" : "Тестовый MCP ЮKassa";
-    document.title = profile.name + " · Приёмная";
-    const section = location.pathname === "/workshop" ? "workshop" : "client";
-    document.querySelector('[data-section="' + section + '"]').setAttribute("aria-current", "page");
-    app.replaceChildren();
-    if (section === "workshop") await workshop();
-    else if (location.pathname.startsWith("/c/")) await client(location.pathname.split("/")[2]);
-    else await landing();
+    await openPage(location.href, { push: false, focus: false });
   } catch (error) { notify(error); }
 })();

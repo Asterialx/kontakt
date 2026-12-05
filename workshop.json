@@ -15,5 +15,5 @@
     ],
     "deposit": 100000
   },
-  "receipt": {"enabled": true, "tax_system_code": 1, "vat_code": 1, "payment_mode": "prepayment"}
+  "receipt": {"enabled": false, "tax_system_code": 1, "vat_code": 1, "payment_mode": "prepayment"}
 }

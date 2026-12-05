@@ -5,6 +5,7 @@ import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
 from unittest.mock import patch
 from uuid import uuid4
 from urllib.error import HTTPError
@@ -135,6 +136,76 @@ class LocalFlow(unittest.TestCase):
 
 
 class ProviderFailure(unittest.TestCase):
+    def test_refund_after_draft_is_saved_and_blocks_stale_confirmation(self):
+        db = app.ROOT / f"test-{uuid4().hex}.sqlite3"
+        self.addCleanup(db.unlink, missing_ok=True)
+        calls = []
+        refunds = {"items": []}
+
+        class FakeMCP:
+            def __init__(self, _token):
+                pass
+
+            def prepare(self, _name, _args):
+                pass
+
+            def call(self, name, args):
+                calls.append(name)
+                if name == "get_payment":
+                    return {"id": args["id"], "status": "succeeded", "amount": app.money(100000)}
+                if name == "get_refunds":
+                    if refunds.get("timeout"):
+                        raise TimeoutError()
+                    return refunds
+                raise AssertionError(name)
+
+        with app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler) as server, patch.multiple(
+                app, DB=str(db), PORT=server.server_port, MODE="live", MCPClient=FakeMCP, AI_KEY="",
+                PROFILE={**app.PROFILE, "receipt": {"enabled": False}}):
+            app.init()
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            self.port = server.server_port
+            send = LocalFlow.send.__get__(self)
+            try:
+                case_id = send("/api/c", {**app.PROFILE["demo"], "deposit_id": "test-diagnostic"})["id"]
+                path = "/api/c/" + case_id
+                draft = send(path + "/message", {"text": "Разъём меняйте."})["draft"]
+                consent = {"draft_id": draft["id"]}
+
+                for incomplete in ({"timeout": True}, {"items": [{}]}, {"items": [], "next_cursor": "more"}):
+                    with self.subTest(incomplete=incomplete):
+                        refunds.clear()
+                        refunds.update(incomplete)
+                        with self.assertRaises(HTTPError) as response:
+                            send(path + "/confirm", consent)
+                        self.assertEqual(response.exception.code, 409)
+                        error = app.json.load(response.exception)["error"]
+                        self.assertIn("Не удалось проверить диагностику", error)
+                        self.assertEqual(send(path)["draft"]["id"], draft["id"])
+                        self.assertEqual(send("/api/workshop")[0]["create_calls"], 0)
+
+                refunds.clear()
+                refunds["items"] = [{"id": "test-refund", "payment_id": "test-diagnostic"}]
+                with self.assertRaises(HTTPError) as response:
+                    send(path + "/confirm", consent)
+                self.assertEqual(response.exception.code, 409)
+                reason = app.json.load(response.exception)["error"]
+                self.assertIn("найден возврат", reason)
+                reloaded = send(path)
+                self.assertEqual(reloaded["state"], "REVIEW")
+                self.assertNotIn("draft", reloaded)
+                self.assertNotIn("attempt", reloaded)
+                listing = send("/api/workshop")[0]
+                self.assertEqual(listing["state"], "REVIEW")
+                self.assertEqual(listing["review_reason"], reason)
+                self.assertEqual(listing["create_calls"], 0)
+                self.assertEqual(send(path + "/confirm", consent)["state"], "REVIEW")
+                self.assertNotIn("create_payment", calls)
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_lost_create_response_prevents_retry_after_reload(self):
         class FakeMCP:
             def __init__(self, _token):
