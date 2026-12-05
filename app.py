@@ -478,8 +478,11 @@ def workshop():
             listing["due"] = estimate.get("due")
             if case["state"] == "PAID":
                 listing.update(order=case["order"], confirmed=case["confirmed"])
+            mcp_trace = [e["event"] for e in events
+                         if e["event"] in {"get_payment", "get_refunds", "create_payment", "deposit_refund_review"}]
             listing.update(id=row["id"], create_calls=sum(e["event"] == "create_payment" for e in events),
-                           attempt=case.get("attempt"), review_reason=case.get("review_reason"))
+                           attempt=case.get("attempt"), review_reason=case.get("review_reason"),
+                           mcp_trace=mcp_trace)
             listings.append(listing)
     return listings
 

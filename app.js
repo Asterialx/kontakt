@@ -214,6 +214,7 @@ function row(container, item = {}) {
 }
 
 function orderSummary(item) {
+  const quotes = Object.values(item.confirmed?.evidence || {}).filter(Boolean);
   const card = el("article", { className: "order-summary order-clickable", tabIndex: 0,
     ariaLabel: "Открыть диалог наряда " + item.order.number },
     el("div", { className: "order-top" }, h("h3", "Оплаченный наряд"),
@@ -221,7 +222,8 @@ function orderSummary(item) {
         a("Открыть диалог", "/c/" + item.id, "order-link"))),
     el("div", { className: "order-body" },
       el("div", {}, p(item.confirmed.items.map(work => work.name).join(", ")),
-        p(item.device + " · диагностика зачтена", "hint")),
+        p(item.device + " · диагностика зачтена", "hint"),
+        ...(quotes.length ? [p("Фраза клиента: «" + quotes.join("», «") + "»", "hint")] : [])),
       el("div", { className: "order-money" }, el("strong", { className: "amount",
         textContent: rub(item.confirmed.due) }),
         status("PAID", item.mode === "mock" ? "Оплачено в симуляторе" : "Оплачено ЮKassa"))));
@@ -284,14 +286,18 @@ async function workshop(screen) {
         };
         return tr;
       })));
-    audit.replaceChildren(...cases.map(item => el("tr", {},
-      el("th", { scope: "row" }, el("a", { href: "/c/" + item.id,
-        textContent: item.id.slice(0, 8), ariaLabel: "Открыть чат заявки " + item.id.slice(0, 8) })),
-      el("td", {}, status(item.state, item.clarifying ? "Уточнение" : statuses[item.state]),
-        ...(item.attempt ? [p(item.attempt.description, "audit-reference")] : [])),
-      el("td", { className: "audit-count" },
-        el("strong", { textContent: item.create_calls }),
-        span(item.mode === "mock" ? "Симулятор" : "ЮKassa", "audit-mode")))));
+    audit.replaceChildren(...cases.map(item => {
+      const trace = (item.mcp_trace || []).map(ev => ev === "deposit_refund_review" ? "возврат ⛔" : ev);
+      return el("tr", {},
+        el("th", { scope: "row" }, el("a", { href: "/c/" + item.id,
+          textContent: item.id.slice(0, 8), ariaLabel: "Открыть чат заявки " + item.id.slice(0, 8) })),
+        el("td", {}, status(item.state, item.clarifying ? "Уточнение" : statuses[item.state]),
+          ...(item.attempt ? [p(item.attempt.description, "audit-reference")] : []),
+          ...(trace.length ? [p("MCP: " + trace.join(" → "), "audit-reference")] : [])),
+        el("td", { className: "audit-count" },
+          el("strong", { textContent: item.create_calls }),
+          span(item.mode === "mock" ? "Симулятор" : "ЮKassa", "audit-mode")));
+    }));
     list.replaceChildren(...(cases.length ? [el("div", { className: "table-wrap", tabIndex: 0 }, table)] :
       [p("Пока заявок нет. Создайте первую справа или прокрутите до формы на телефоне.", "hint")]),
       ...paid.map(orderSummary), ...(cases.length ? [details] : []));
@@ -307,8 +313,14 @@ async function workshop(screen) {
         .map(control => [control.name, control.value])));
       for (const item of items) item.cents = Math.round(Number(item.price) * 100);
       const result = await api("/api/c", { ...data, items, deposit: Math.round(Number(data.deposit) * 100) });
+      const clientUrl = location.origin + "/c/" + result.id;
+      const copyBtn = button("Скопировать ссылку", async () => {
+        await navigator.clipboard?.writeText(clientUrl);
+        copyBtn.textContent = "Скопировано ✓";
+      }, "quiet");
       outcome.replaceChildren(p("Заявка " + result.id.slice(0, 8) + " создана."),
-        a("Открыть чат клиента", "/c/" + result.id, "secondary"));
+        el("div", { className: "toolbar" },
+          a("Открыть чат клиента", "/c/" + result.id, "secondary"), copyBtn));
       await refresh();
     } catch (error) { notify(error); } finally { submit.disabled = false; }
   };
