@@ -262,6 +262,11 @@ td:nth-child(3) { min-width: 115px; }
   justify-self: center; margin-top: -3px;
 }
 .disclosure[open] .disclosure-chevron { transform: rotate(225deg); margin-top: 3px; }
+.disclosure.is-loading .disclosure-chevron {
+  width: 12px; height: 12px; margin-top: 0; border: 2px solid var(--line); border-top-color: var(--ink);
+  border-radius: 50%; animation: spin .7s linear infinite; transform: none;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 .audit-content { padding: 0 18px 12px; }
 .audit-table { min-width: 0; table-layout: fixed; }
 .audit-table :is(th, td) { padding: 10px 0; vertical-align: top; }
