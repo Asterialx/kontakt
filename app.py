@@ -246,13 +246,34 @@ def budget_reply(case_id, case, line):
 
 
 def message(case_id, case, rev, data):
-    if case["state"] in LOCKED:
+    if case["state"] in LOCKED and case["state"] != "PAID":
         raise Problem("Для этой заявки уже зафиксирован результат подтверждения.")
     line = field(data, "text", 1000)
     if not line:
         raise Problem("Введите сообщение.")
     if len(case["messages"]) > 120:
         raise Problem("Достигнут лимит сообщений заявки.")
+    if case["state"] == "PAID":
+        facts = {
+            "device": case["device"],
+            "diagnosis": case["diagnosis"],
+            "rules": case["rules"],
+            "order": case["order"],
+            "items": case["confirmed"]["items"],
+            "confirmed_items": [item["name"] for item in case["confirmed"]["items"]],
+        }
+        try:
+            decision = classify(line, facts, case["messages"][-8:], AI_KEY, MODEL)
+            model_reply = decision.get("reply") if isinstance(decision, dict) else None
+        except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
+            model_reply = None
+        if isinstance(model_reply, str) and 2 <= len(model_reply.strip()) <= 600:
+            reply = model_reply.strip()
+        else:
+            works = ", ".join(facts["confirmed_items"])
+            reply = f"Наряд {case['order']['number']} ({works}) оплачен и передан в работу. {case['rules']}"
+        append_message(case_id, case, rev, line, reply, "post_paid_qa")
+        return
     reply = budget_reply(case_id, case, line)
     if reply is not None:
         case.pop("draft", None)

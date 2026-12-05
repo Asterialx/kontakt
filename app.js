@@ -505,9 +505,10 @@ async function client(id, screen) {
       shownMessages = state.messages.length;
       log.scrollTop = log.scrollHeight;
     }
-    footer.hidden = hasPayment || state.state === "REVIEW";
-    scope.hidden = state.clarification?.kind !== "budget_scope";
+    footer.hidden = (hasPayment && state.state !== "PAID") || state.state === "REVIEW";
+    scope.hidden = state.state === "PAID" || state.clarification?.kind !== "budget_scope";
     demo.hidden = !scope.hidden || state.mode !== "mock" || !state.demo;
+    text.placeholder = state.state === "PAID" ? "Спросите о заказе и готовности" : "Спросите о ремонте";
     estimateJump.textContent = state.draft ? "К смете · " + rub(state.draft.due)
       : hasPayment ? "Платёж" : "Варианты ремонта";
     estimateJump.href = hasPayment ? "/c/" + id + "?view=payment" : "#estimate";
