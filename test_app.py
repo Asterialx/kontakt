@@ -134,6 +134,32 @@ class LocalFlow(unittest.TestCase):
         selection = self.send("/api/c/" + case_id + "/message", {"text": "Дисплей меняйте."})
         self.assertEqual(selection["draft"]["due"], 790000)
 
+    def test_mock_finance_payments_and_post_paid_chat(self):
+        case_id = self.send("/api/c", {**app.PROFILE["demo"], "deposit": 100000})["id"]
+        path = "/api/c/" + case_id
+        draft = self.send(path + "/message", {"text": "Разъём меняйте."})["draft"]
+        self.send(path + "/confirm", {"draft_id": draft["id"], "contact": "client@example.com"})
+        self.send(path + "/simulate", {})
+        paid = self.send(path + "/check", {})
+        self.assertEqual(paid["state"], "PAID")
+
+        followup = self.send(path + "/message", {"text": "Когда можно забрать устройство?"})
+        self.assertEqual(followup["state"], "PAID")
+        self.assertGreater(len(followup["messages"]), len(paid["messages"]))
+
+        self.assertEqual(self.send("/api/payments"), [])
+        finance = self.send("/api/finance")
+        self.assertEqual(finance["mode"], "mock")
+        self.assertEqual(finance["payments_cents"], 250000)
+        self.assertEqual(finance["payments"][0]["client_contact"], "client@example.com")
+
+        with self.assertRaises(HTTPError) as err:
+            self.send("/api/refund", {"payment_id": "mock-1", "cents": 10000})
+        self.assertEqual(err.exception.code, 409)
+        workshop_row = self.send("/api/workshop")[0]
+        self.assertIn("create_payment", workshop_row["mcp_trace"])
+        self.assertIn("get_payment", workshop_row["mcp_trace"])
+
 
 class ProviderFailure(unittest.TestCase):
     def test_refund_after_draft_is_saved_and_blocks_stale_confirmation(self):
@@ -307,6 +333,46 @@ class ProviderFailure(unittest.TestCase):
             res = app.issue_refund({"payment_id": pid, "cents": 70000, "reason": "Возврат остатка", "contact": "a@b.ru"})
             self.assertEqual(res["id"], "ref-2")
             self.assertEqual(refund_calls[0]["amount"], {"value": "700.00", "currency": "RUB"})
+
+    def test_finance_summary_includes_saved_client_contact_and_refund_validation(self):
+        pid = "32a64a47-000f-5001-9000-1a22f9cf760e"
+
+        class LiveFlowMCP:
+            def __init__(self, _token):
+                pass
+
+            def prepare(self, _name, _args):
+                pass
+
+            def call(self, name, args):
+                if name == "create_payment":
+                    return {"id": pid, "status": "pending", "confirmation_url": "https://yoomoney.ru/checkout/1"}
+                if name == "get_payment":
+                    return {"id": pid, "status": "succeeded", "amount": {"value": "3500.00", "currency": "RUB"}}
+                if name == "get_payments":
+                    return {"items": [{"id": pid, "status": "succeeded", "amount": {"value": "3500.00", "currency": "RUB"}}]}
+                if name in ("get_refunds", "get_receipts"):
+                    return {"items": []}
+                raise AssertionError(name)
+
+        db = app.ROOT / f"test-{uuid4().hex}.sqlite3"
+        self.addCleanup(db.unlink, missing_ok=True)
+        with patch.multiple(app, DB=str(db), MODE="live", TOKEN="tok", MCPClient=LiveFlowMCP, AI_KEY=""):
+            app.init()
+            case_id = app.create({**app.PROFILE["demo"], "deposit": 0})
+            rev, case = app.read(case_id)
+            app.message(case_id, case, rev, {"text": "Разъём меняйте."})
+            rev, case = app.read(case_id)
+            app.confirm(case_id, case, rev, {"draft_id": case["draft"]["id"], "contact": "ivan@example.com"})
+            rev, case = app.read(case_id)
+            app.check(case_id, case, rev)
+
+            summary = app.finance_summary()
+            self.assertEqual(summary["payments"][0]["client_contact"], "ivan@example.com")
+            with self.assertRaises(app.Problem):
+                app.issue_refund({"payment_id": "", "cents": 10000})
+            with self.assertRaises(app.Problem):
+                app.issue_refund({"payment_id": pid, "cents": 0})
 
 
 if __name__ == "__main__":
