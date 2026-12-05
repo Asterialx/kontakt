@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>Приёмная мастерской</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" id="brand" href="/">Контакт</a>
+    <nav aria-label="Разделы">
+      <a href="/" data-section="client">Приёмная</a>
+      <a href="/workshop" data-section="workshop">Мастерская</a>
+    </nav>
+    <span class="mode" id="mode"></span>
+  </header>
+  <main id="app"><p>Загружаем приёмную…</p></main>
+  <template id="row">
+    <div class="fields">
+      <label class="catalog-field">Позиция прайса<select name="catalog_id"></select></label>
+      <label class="manual-field">Работа<input name="name" required maxlength="94"></label>
+      <label class="manual-field">Ключевое слово<input name="keyword" required maxlength="35"></label>
+      <label class="manual-field">Цена, ₽<input name="price" type="number" step=".01" min=".01" max="1000000" required></label>
+      <button type="button" class="secondary remove" aria-label="Удалить работу">×</button>
+    </div>
+  </template>
+</body>
+</html>
