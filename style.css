@@ -192,6 +192,7 @@ h1[tabindex="-1"]:focus { outline: none; }
 .pay-actions { padding: 28px 22px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
 .pay-actions h2 { margin-bottom: -2px; }
 .pay-button { font-size: 14px; }
+.work-form { align-self: start; margin-bottom: 24px; }
 .work-form h2 { margin-bottom: 28px; }
 .work-form > .section-head { margin: 16px 0 5px; }
 .work-form .section-head h3 { color: #6b7280; font: 500 12px Manrope, sans-serif; }
@@ -205,7 +206,7 @@ select { padding-right: 20px; }
 input[readonly] { color: var(--muted); }
 input[type=number], [name=deposit] { font-family: var(--mono); }
 .form-outcome:not(:empty) { margin-top: 14px; }
-.form-outcome .secondary { margin-top: 8px; }
+.form-outcome .toolbar, .form-outcome > .secondary { margin-top: 8px; }
 .fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(88px, .7fr) auto; gap: 8px 6px; align-items: end; margin-bottom: 14px; }
 .fields label { margin: 0; }
 .fields .catalog-field, .fields .manual-field:nth-child(2) { grid-column: 1 / -1; }

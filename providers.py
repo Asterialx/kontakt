@@ -144,6 +144,7 @@ def classify(text, case, history, key, model):
         "model": model or "deepseek/deepseek-v4.1-flash-1017",
         "max_tokens": 1500,
         "temperature": 0.1,
+        "reasoning": {"enabled": False},
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": prompt},

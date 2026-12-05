@@ -445,14 +445,22 @@ async function client(id, screen) {
     if (busy) return;
     busy = true;
     const restoreFocus = document.activeElement === text || document.activeElement === send;
+    const saved = text.value;
+    text.value = "";
     text.readOnly = send.disabled = true;
+    const pendingBubble = messageBubble({ role: "user", text: line.trim(), at: new Date().toISOString() });
+    pendingBubble.classList.add("pending-bubble");
+    log.append(pendingBubble);
+    log.scrollTop = log.scrollHeight;
     replyStatus.textContent = "Приёмщик отвечает…";
     try {
       await act("message", { text: line });
-      text.value = "";
       if (restoreFocus && !footer.hidden && screen.isConnected) text.focus({ preventScroll: true });
-    } catch (error) { notify(error); }
-    finally {
+    } catch (error) {
+      pendingBubble.remove();
+      text.value = saved;
+      notify(error);
+    } finally {
       text.readOnly = send.disabled = busy = false;
       replyStatus.textContent = "";
     }
@@ -513,6 +521,7 @@ async function client(id, screen) {
     caption.textContent = state.clarification ? "Уточнение сметы" : "Мастерская " + profile.name;
     const fresh = state.messages.slice(shownMessages);
     if (fresh.length) {
+      log.querySelectorAll(".pending-bubble").forEach(node => node.remove());
       log.append(...fresh.map(messageBubble));
       shownMessages = state.messages.length;
       log.scrollTop = log.scrollHeight;

@@ -143,12 +143,13 @@ def create(data):
     if MODE == "live" and bool(deposit) != bool(deposit_id):
         raise Problem("Для зачёта укажите и ID, и сумму ранее оплаченной диагностики.")
     rules = field(data, "rules", 1600) or PROFILE["rules"]
+    diagnosis_sentence = diagnosis if diagnosis[-1] in ".!?" else diagnosis + "."
     case = {"device": device, "diagnosis": diagnosis, "items": items, "deposit": deposit,
             "deposit_id": deposit_id, "rules": rules, "state": "OPEN", "mode": MODE,
             "shop_id": SHOP if MODE == "live" else "",
             "demo": MODE == "mock" and data.get("demo") is True,
             "messages": [{"role": "agent", "at": now(),
-                         "text": f"Здравствуйте! Мастер завершил диагностику. {diagnosis} "
+                         "text": f"Здравствуйте! Мастер завершил диагностику. {diagnosis_sentence} "
                          "Расскажу о работах и стоимости. Что хотите уточнить?"}]}
     with closing(connect()) as db, db:
         db.execute("INSERT INTO cases VALUES (?,1,?)", (case_id, encode(case)))
