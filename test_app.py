@@ -271,6 +271,43 @@ class ProviderFailure(unittest.TestCase):
             self.assertEqual(reloaded["state"], "DRAFT")
             self.assertNotIn("attempt", reloaded)
 
+    def test_finance_summary_and_issue_refund_with_mock_mcp(self):
+        pid = "32a64a47-000f-5001-9000-1a22f9cf760e"
+        refund_calls = []
+
+        class FinanceMCP:
+            def __init__(self, _token):
+                pass
+
+            def prepare(self, _name, _args):
+                pass
+
+            def call(self, name, args):
+                if name == "get_payments":
+                    return {"items": [{"id": pid, "status": "succeeded", "amount": {"value": "1000.00", "currency": "RUB"}, "description": "Диагностика"}]}
+                if name == "get_payment":
+                    return {"id": pid, "status": "succeeded", "amount": {"value": "1000.00", "currency": "RUB"}}
+                if name == "get_refunds":
+                    return {"items": [{"id": "ref-1", "payment_id": pid, "status": "succeeded", "amount": {"value": "300.00", "currency": "RUB"}}]}
+                if name == "get_receipts":
+                    return {"items": [{"id": "rec-1", "payment_id": pid, "status": "succeeded"}]}
+                if name == "create_refund":
+                    refund_calls.append(args)
+                    return {"id": "ref-2", "payment_id": pid, "status": "succeeded", "amount": args["amount"]}
+                raise AssertionError(name)
+
+        with patch.multiple(app, MODE="live", TOKEN="tok", MCPClient=FinanceMCP):
+            summary = app.finance_summary()
+            self.assertEqual(summary["payments_cents"], 100000)
+            self.assertEqual(summary["refunds_cents"], 30000)
+            self.assertEqual(summary["net_cents"], 70000)
+            self.assertEqual(summary["payments"][0]["receipt_status"], "succeeded")
+            with self.assertRaises(app.Problem):
+                app.issue_refund({"payment_id": pid, "cents": 80000, "reason": "Лишнее", "contact": "a@b.ru"})
+            res = app.issue_refund({"payment_id": pid, "cents": 70000, "reason": "Возврат остатка", "contact": "a@b.ru"})
+            self.assertEqual(res["id"], "ref-2")
+            self.assertEqual(refund_calls[0]["amount"], {"value": "700.00", "currency": "RUB"})
+
 
 if __name__ == "__main__":
     unittest.main()

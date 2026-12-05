@@ -498,25 +498,130 @@ def workshop():
     return listings
 
 
+def parse_rub_cents(amount):
+    if not isinstance(amount, dict) or amount.get("currency") != "RUB":
+        return 0
+    value = amount.get("value")
+    if not isinstance(value, str):
+        return 0
+    try:
+        return round(float(value) * 100)
+    except ValueError:
+        return 0
+
+
 def recent_payments():
     if MODE != "live" or not TOKEN:
         return []
     result = MCPClient(TOKEN).call("get_payments", {"status": "succeeded", "limit": 10})
     found = []
     for item in result.get("items") or []:
-        amount = item.get("amount") or {}
-        if amount.get("currency") == "RUB" and isinstance(amount.get("value"), str):
-            try:
-                value_cents = round(float(amount["value"]) * 100)
-            except ValueError:
-                continue
-            if value_cents > 0 and isinstance(item.get("id"), str):
-                found.append({
-                    "id": item["id"],
-                    "cents": value_cents,
-                    "description": item.get("description") or "Платёж ЮKassa",
-                })
+        value_cents = parse_rub_cents(item.get("amount"))
+        if value_cents > 0 and isinstance(item.get("id"), str):
+            found.append({
+                "id": item["id"],
+                "cents": value_cents,
+                "description": item.get("description") or "Платёж ЮKassa",
+            })
     return found
+
+
+def finance_summary():
+    if MODE != "live" or not TOKEN:
+        with closing(connect()) as db:
+            rows = db.execute("SELECT id,data FROM cases ORDER BY rowid DESC LIMIT 50").fetchall()
+        payments = []
+        total = 0
+        for row in rows:
+            case = json.loads(row["data"])
+            if case.get("state") == "PAID" and case.get("confirmed"):
+                due = case["confirmed"]["due"]
+                total += due
+                payments.append({
+                    "id": (case.get("payment") or {}).get("id") or row["id"],
+                    "cents": due,
+                    "refunded_cents": 0,
+                    "refundable_cents": due,
+                    "description": f"{case['device']} · {case['order']['number']}",
+                    "created_at": case["order"].get("at", ""),
+                    "receipt_status": None,
+                })
+        return {"mode": MODE, "payments_cents": total, "refunds_cents": 0, "net_cents": total, "payments": payments}
+
+    client = MCPClient(TOKEN)
+    pay_res = client.call("get_payments", {"status": "succeeded", "limit": 50})
+    ref_res = client.call("get_refunds", {"limit": 50})
+    rec_res = client.call("get_receipts", {"limit": 50})
+
+    refunded_by_pay = {}
+    refunds_total = 0
+    for ref in ref_res.get("items") or []:
+        if ref.get("status") in {"succeeded", "pending"}:
+            rc = parse_rub_cents(ref.get("amount"))
+            refunds_total += rc
+            pid = ref.get("payment_id")
+            if isinstance(pid, str):
+                refunded_by_pay[pid] = refunded_by_pay.get(pid, 0) + rc
+
+    receipt_by_pay = {}
+    for rec in rec_res.get("items") or []:
+        pid = rec.get("payment_id")
+        if isinstance(pid, str) and pid not in receipt_by_pay:
+            receipt_by_pay[pid] = rec.get("status")
+
+    payments = []
+    payments_total = 0
+    for item in pay_res.get("items") or []:
+        pid = item.get("id")
+        pc = parse_rub_cents(item.get("amount"))
+        if pc > 0 and isinstance(pid, str):
+            payments_total += pc
+            ref_c = refunded_by_pay.get(pid, 0)
+            payments.append({
+                "id": pid,
+                "cents": pc,
+                "refunded_cents": ref_c,
+                "refundable_cents": max(0, pc - ref_c),
+                "description": item.get("description") or "Платёж ЮKassa",
+                "created_at": item.get("created_at") or "",
+                "receipt_status": receipt_by_pay.get(pid),
+            })
+    return {
+        "mode": MODE,
+        "payments_cents": payments_total,
+        "refunds_cents": refunds_total,
+        "net_cents": max(0, payments_total - refunds_total),
+        "payments": payments,
+    }
+
+
+def issue_refund(data):
+    if MODE != "live":
+        raise Problem("Возвраты через ЮKassa MCP доступны только в live-режиме.")
+    payment_id = field(data, "payment_id", 64)
+    if len(payment_id) != 36:
+        raise Problem("Некорректный ID платежа.")
+    refund_cents = cents(data.get("cents"), 1)
+    reason = field(data, "reason", 250) or "Возврат по заявке мастерской"
+    client = MCPClient(TOKEN)
+    payment = client.call("get_payment", {"id": payment_id})
+    paid_cents = parse_rub_cents(payment.get("amount"))
+    if payment.get("status") != "succeeded" or paid_cents <= 0:
+        raise Problem("Платёж не найден или не завершён успешно.")
+    refunds = client.call("get_refunds", {"payment_id": payment_id})
+    already = sum(
+        parse_rub_cents(r.get("amount"))
+        for r in (refunds.get("items") or [])
+        if r.get("status") in {"succeeded", "pending"}
+    )
+    if refund_cents > paid_cents - already:
+        raise Problem("Сумма возврата превышает доступный остаток по платежу.")
+    args = {"payment_id": payment_id, "amount": money(refund_cents), "description": reason}
+    if PROFILE["receipt"]["enabled"]:
+        contact = field(data, "contact", 150)
+        args["receipt"] = receipt_args(contact, {"credit": 0, "items": [{"name": reason[:128], "cents": refund_cents}]})
+    client.prepare("create_refund", args)
+    return client.call("create_refund", args)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -560,6 +665,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(recent_payments())
             except (OSError, ValueError, KeyError, TypeError):
                 self.send({"error": "Не удалось получить платежи из ЮKassa."}, 502)
+        elif path == "/api/finance":
+            try:
+                self.send(finance_summary())
+            except (OSError, ValueError, KeyError, TypeError):
+                self.send({"error": "Не удалось загрузить финансовую сводку ЮKassa."}, 502)
         elif re.fullmatch(r"/api/c/[a-f0-9]{32}", path):
             case_id = path.rsplit("/", 1)[-1]
             try:
@@ -585,6 +695,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("Ожидается объект JSON.")
             if self.path == "/api/c":
                 self.send({"id": create(data)}, 201)
+                return
+            if self.path == "/api/refund":
+                self.send(issue_refund(data))
                 return
             route = re.fullmatch(r"/api/c/([a-f0-9]{32})/(message|confirm|check|simulate)", self.path)
             if not route:

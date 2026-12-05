@@ -278,8 +278,60 @@ async function workshop(screen) {
           ...["Заявка", "Статус", "Запросы на создание"].map(label =>
             el("th", { scope: "col", textContent: label })))),
         audit)));
+  const financeBody = el("div", { className: "finance-content" });
+  const financePanel = disclosure("Финансы и возвраты", "audit finance-panel", financeBody);
+  async function loadFinance() {
+    const fin = await api("/api/finance");
+    const metrics = el("div", { className: "finance-metrics" },
+      el("div", { className: "metric" }, span("Поступления", "hint"), el("strong", { className: "amount", textContent: rub(fin.payments_cents) })),
+      el("div", { className: "metric" }, span("Возвраты", "hint"), el("strong", { className: "amount", textContent: rub(fin.refunds_cents) })),
+      el("div", { className: "metric" }, span("Итого чистыми", "hint"), el("strong", { className: "amount", textContent: rub(fin.net_cents) })));
+    const rowsEl = el("tbody");
+    for (const item of fin.payments) {
+      const tr = el("tr", {});
+      const receiptLabel = item.receipt_status ? "Чек: " + item.receipt_status : "—";
+      const actionTd = el("td", {});
+      if (fin.mode === "live" && item.refundable_cents > 0) {
+        const refundBox = el("div", { className: "refund-box", hidden: true });
+        const amt = el("input", { type: "number", min: "1", max: String(item.refundable_cents / 100), step: "0.01", value: String(item.refundable_cents / 100), ariaLabel: "Сумма возврата" });
+        const reason = el("input", { value: "Возврат по заявке", maxLength: 250, ariaLabel: "Причина возврата" });
+        const contact = el("input", { value: "buyer@example.com", maxLength: 150, ariaLabel: "Контакт для чека возврата" });
+        const toggleBtn = button("Вернуть", () => { refundBox.hidden = !refundBox.hidden; }, "quiet");
+        const confirmBtn = button("Подтвердить возврат", async () => {
+          await api("/api/refund", {
+            payment_id: item.id,
+            cents: Math.round(Number(amt.value) * 100),
+            reason: reason.value,
+            contact: contact.value,
+          });
+          await refresh();
+        }, "primary");
+        refundBox.append(
+          el("label", {}, "Сумма, ₽", amt),
+          el("label", {}, "Причина", reason),
+          ...(profile.receipt ? [el("label", {}, "Контакт для чека", contact)] : []),
+          confirmBtn);
+        actionTd.append(toggleBtn, refundBox);
+      } else {
+        actionTd.append(span(item.refunded_cents ? "Возврат: " + rub(item.refunded_cents) : "—", "hint"));
+      }
+      tr.append(
+        el("td", {}, code(item.id.slice(0, 8)), p(item.description, "hint")),
+        el("td", {}, span(receiptLabel, "hint")),
+        el("td", { className: "amount" }, rub(item.cents)),
+        actionTd);
+      rowsEl.append(tr);
+    }
+    const fTable = fin.payments.length
+      ? el("div", { className: "table-wrap" }, el("table", { className: "finance-table" },
+          el("thead", {}, el("tr", {}, ...["Платёж", "Чек", "Сумма", "Действие"].map(t => el("th", { scope: "col", textContent: t })))),
+          rowsEl))
+      : p("Успешных платежей пока нет.", "hint");
+    financeBody.replaceChildren(metrics, fTable);
+  }
   async function refresh() {
     const cases = await api("/api/workshop");
+    loadFinance().catch(() => {});
     if (paymentPicker) {
       api("/api/payments").then(payments => {
         const current = paymentPicker.value;
@@ -327,7 +379,7 @@ async function workshop(screen) {
     }));
     list.replaceChildren(...(cases.length ? [el("div", { className: "table-wrap", tabIndex: 0 }, table)] :
       [p("Пока заявок нет. Создайте первую справа или прокрутите до формы на телефоне.", "hint")]),
-      ...paid.map(orderSummary), ...(cases.length ? [details] : []));
+      ...paid.map(orderSummary), ...(cases.length ? [details] : []), financePanel);
   }
   form.onsubmit = async event => {
     event.preventDefault();
