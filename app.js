@@ -214,14 +214,27 @@ function row(container, item = {}) {
 }
 
 function orderSummary(item) {
-  return el("article", { className: "order-summary" },
-    el("div", { className: "order-top" }, h("h3", "Оплаченный наряд"), code(item.order.number)),
+  const card = el("article", { className: "order-summary order-clickable", tabIndex: 0,
+    ariaLabel: "Открыть диалог наряда " + item.order.number },
+    el("div", { className: "order-top" }, h("h3", "Оплаченный наряд"),
+      el("div", { className: "order-meta" }, code(item.order.number),
+        a("Открыть диалог", "/c/" + item.id, "order-link"))),
     el("div", { className: "order-body" },
       el("div", {}, p(item.confirmed.items.map(work => work.name).join(", ")),
         p(item.device + " · диагностика зачтена", "hint")),
       el("div", { className: "order-money" }, el("strong", { className: "amount",
         textContent: rub(item.confirmed.due) }),
         status("PAID", item.mode === "mock" ? "Оплачено в симуляторе" : "Оплачено ЮKassa"))));
+  card.onclick = event => {
+    if (!event.target.closest("a")) openPage("/c/" + item.id).catch(notify);
+  };
+  card.onkeydown = event => {
+    if ((event.key === "Enter" || event.key === " ") && !event.target.closest("a")) {
+      event.preventDefault();
+      openPage("/c/" + item.id).catch(notify);
+    }
+  };
+  return card;
 }
 
 async function workshop(screen) {
@@ -258,13 +271,19 @@ async function workshop(screen) {
     const table = el("table", { ariaLabel: "Заявки мастерской" },
       el("thead", {}, el("tr", {}, ...["Заказ", "Устройство и неисправность", "Статус", "Сумма"]
         .map(label => el("th", { scope: "col", textContent: label })))),
-      el("tbody", {}, ...cases.map(item => el("tr", {},
-        el("td", { className: "case-number" }, el("a", { href: "/c/" + item.id,
-          textContent: item.id.slice(0, 8), ariaLabel: "Открыть чат заявки " + item.id.slice(0, 8) })),
-        el("td", {}, el("strong", { textContent: item.device }), p(item.diagnosis || "", "hint")),
-        el("td", {}, status(item.state, item.clarifying ? "Уточнение" : statuses[item.state]),
-          ...(item.review_reason ? [p(item.review_reason, "hint")] : [])),
-        el("td", { className: "amount" }, item.due == null ? "—" : rub(item.due))))));
+      el("tbody", {}, ...cases.map(item => {
+        const tr = el("tr", { className: "case-row" },
+          el("td", { className: "case-number" }, el("a", { href: "/c/" + item.id,
+            textContent: item.id.slice(0, 8), ariaLabel: "Открыть чат заявки " + item.id.slice(0, 8) })),
+          el("td", {}, el("strong", { textContent: item.device }), p(item.diagnosis || "", "hint")),
+          el("td", {}, status(item.state, item.clarifying ? "Уточнение" : statuses[item.state]),
+            ...(item.review_reason ? [p(item.review_reason, "hint")] : [])),
+          el("td", { className: "amount" }, item.due == null ? "—" : rub(item.due)));
+        tr.onclick = event => {
+          if (!event.target.closest("a")) openPage("/c/" + item.id).catch(notify);
+        };
+        return tr;
+      })));
     audit.replaceChildren(...cases.map(item => el("tr", {},
       el("th", { scope: "row" }, el("a", { href: "/c/" + item.id,
         textContent: item.id.slice(0, 8), ariaLabel: "Открыть чат заявки " + item.id.slice(0, 8) })),
