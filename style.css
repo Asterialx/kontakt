@@ -293,6 +293,9 @@ td:nth-child(3) { min-width: 115px; }
 .finance-table .quiet:hover { background: var(--hover); }
 .refund-box { margin-top: 8px; padding: 10px; background: var(--white); border-radius: 8px; border: 1px solid var(--line); display: grid; gap: 8px; min-width: 185px; text-align: left; }
 .refund-box label { margin-bottom: 0; }
+.refund-client-check { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--muted); cursor: pointer; }
+.refund-client-check input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--ink); }
+.refund-client-check .hint { margin: 0; font-size: 11px; }
 .case-number a { font-size: 13px; text-decoration: none; }
 .case-number a:hover { text-decoration: underline; }
 .order-summary { background: var(--side); padding: 19px; border-radius: 8px; margin-top: 22px; }

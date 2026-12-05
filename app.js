@@ -278,7 +278,7 @@ async function workshop(screen) {
           ...["Заявка", "Статус", "Запросы на создание"].map(label =>
             el("th", { scope: "col", textContent: label })))),
         audit)));
-  const financeBody = el("div", { className: "finance-content" }, p("Нажмите, чтобы загрузить данные из ЮKassa…", "hint"));
+  const financeBody = el("div", { className: "finance-content" });
   const financePanel = disclosure("Финансы и возвраты", "audit finance-panel", financeBody);
   let financeLoaded = false;
   async function loadFinance() {
@@ -300,6 +300,19 @@ async function workshop(screen) {
           const amt = el("input", { type: "number", min: "1", max: String(item.refundable_cents / 100), step: "0.01", value: String(item.refundable_cents / 100), ariaLabel: "Сумма возврата" });
           const reason = el("input", { value: "Возврат по заявке", maxLength: 250, ariaLabel: "Причина возврата" });
           const contact = el("input", { value: "buyer@example.com", maxLength: 150, ariaLabel: "Контакт для чека возврата" });
+          const useClientCheck = el("input", { type: "checkbox", disabled: !item.client_contact });
+          let customContact = contact.value;
+          useClientCheck.onchange = () => {
+            if (useClientCheck.checked && item.client_contact) {
+              customContact = contact.value;
+              contact.value = item.client_contact;
+            } else {
+              contact.value = customContact || "buyer@example.com";
+            }
+          };
+          const useClientRow = el("label", { className: "refund-client-check" },
+            useClientCheck,
+            span(item.client_contact ? `Выбрать почту клиента (${item.client_contact})` : "Почта клиента не сохранена", "hint"));
           const toggleBtn = button("Вернуть", () => { refundBox.hidden = !refundBox.hidden; }, "quiet");
           const confirmBtn = button("Подтвердить возврат", async () => {
             await api("/api/refund", {
@@ -313,7 +326,7 @@ async function workshop(screen) {
           refundBox.append(
             el("label", {}, "Сумма, ₽", amt),
             el("label", {}, "Причина", reason),
-            ...(profile.receipt ? [el("label", {}, "Контакт для чека", contact)] : []),
+            ...(profile.receipt ? [el("label", {}, "Контакт для чека", contact), useClientRow] : []),
             confirmBtn);
           actionTd.append(toggleBtn, refundBox);
         } else {

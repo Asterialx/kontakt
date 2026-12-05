@@ -415,6 +415,8 @@ def confirm(case_id, case, rev, data):
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise Problem("Не удалось подготовить платёж. Схему MCP и доступ нужно проверить.")
     case["confirmed"] = draft
+    if isinstance(data.get("contact"), str) and data["contact"].strip():
+        case["contact"] = field(data, "contact", 150)
     case["attempt"] = {"id": attempt, "description": args["description"]}
     case["state"] = "PAYMENT_CREATION_UNKNOWN"
     rev = update(case_id, rev, case, "confirmed_and_reserved", {
@@ -545,8 +547,18 @@ def finance_summary():
                     "description": f"{case['device']} · {case['order']['number']}",
                     "created_at": case["order"].get("at", ""),
                     "receipt_status": None,
+                    "client_contact": case.get("contact"),
                 })
         return {"mode": MODE, "payments_cents": total, "refunds_cents": 0, "net_cents": total, "payments": payments}
+
+    with closing(connect()) as db:
+        case_rows = db.execute("SELECT data FROM cases ORDER BY rowid DESC LIMIT 100").fetchall()
+    contact_by_pay = {}
+    for row in case_rows:
+        c = json.loads(row["data"])
+        cpid = (c.get("payment") or {}).get("id")
+        if isinstance(cpid, str) and c.get("contact"):
+            contact_by_pay[cpid] = c["contact"]
 
     mcp = MCPClient(TOKEN)
     pay_res = mcp.call("get_payments", {"status": "succeeded", "limit": 50})
@@ -585,6 +597,7 @@ def finance_summary():
                 "description": item.get("description") or "Платёж ЮKassa",
                 "created_at": item.get("created_at") or "",
                 "receipt_status": receipt_by_pay.get(pid),
+                "client_contact": contact_by_pay.get(pid),
             })
     return {
         "mode": MODE,
