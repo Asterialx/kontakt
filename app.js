@@ -491,16 +491,17 @@ async function client(id, screen) {
           button("Проверить оплату", () => act("check"), "primary"));
       }
     } else if (state.state === "PENDING") {
-      payActions.append(h("h2", "Оплата через ЮKassa"));
+      payActions.append(
+        el("div", { className: "pay-head" }, h("h2", "Оплата заказа"), span("ЮKassa", "yookassa-badge")));
       if (state.payment?.url) {
         const link = a("Оплатить " + rub(state.confirmed.due), state.payment.url, "primary pay-button");
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        payActions.append(p("Оплата откроется в новой вкладке. Затем вернитесь сюда и проверьте статус.", "hint"), link);
+        payActions.append(p("Оплата откроется в новой вкладке. После оплаты вернитесь сюда и нажмите проверку.", "hint"), link);
       } else {
         payActions.append(p("Ссылка пока недоступна. Проверьте статус платежа.", "hint"));
       }
-      payActions.append(button("Проверить оплату", () => act("check")));
+      payActions.append(button("Проверить оплату", () => act("check"), "secondary pay-check"));
     } else if (state.state === "PAID") {
       payActions.append(status("PAID", "Оплата подтверждена"),
         p("Наряд " + state.order.number + " передан в мастерскую."));

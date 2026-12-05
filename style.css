@@ -185,13 +185,24 @@ h1[tabindex="-1"]:focus { outline: none; }
 .back-link { display: inline-block; margin-bottom: 17px; color: var(--muted); font-weight: 700; }
 .pay-top .intro { margin-bottom: 25px; }
 .pay-top .progress { margin-bottom: 0; }
-.payment-summary { padding: 23px 22px 34px; }
+.payment-summary { padding: 23px 22px 34px; border-radius: 11px; }
 .payment-summary .receipt-head { flex-direction: row; align-items: center; }
 .payment-summary .receipt-lines { margin-block: 22px 24px; gap: 14px; }
 .payment-summary .receipt .due .amount { font-size: 32px; }
-.pay-actions { padding: 28px 22px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
-.pay-actions h2 { margin-bottom: -2px; }
-.pay-button { font-size: 14px; }
+.pay-actions {
+  margin-top: 16px; padding: 22px; border: 1px solid var(--line); border-radius: 11px;
+  background: var(--white); display: flex; flex-direction: column; align-items: stretch; gap: 12px;
+}
+.pay-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pay-actions h2 { margin-bottom: 0; }
+.yookassa-badge {
+  padding: 4px 10px; border-radius: 999px; background: #eef4ff; color: #0055ff;
+  font-size: 12px; font-weight: 800; letter-spacing: .01em;
+}
+.pay-button { width: 100%; min-height: 48px; font-size: 15px; background: #0055ff; }
+.pay-button:hover { background: #0044cc; }
+.pay-check { width: 100%; min-height: 44px; background: var(--white); border: 1px solid var(--line); }
+.pay-check:hover { background: var(--side); border-color: #c4c4ca; }
 .work-form { align-self: start; margin-bottom: 24px; }
 .work-form h2 { margin-bottom: 28px; }
 .work-form > .section-head { margin: 16px 0 5px; }
