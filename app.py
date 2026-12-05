@@ -548,8 +548,8 @@ if __name__ == "__main__":
     else:
         if MODE not in {"mock", "live"} or (MODE == "live" and not (TOKEN and SHOP.isdigit())):
             raise SystemExit("Для live нужны YOOKASSA_MCP_TOKEN и числовой YOOKASSA_SHOP_ID.")
-        if bool(AI_KEY) != bool(MODEL):
-            raise SystemExit("Укажите одновременно ROUTERAI_API_KEY и ROUTERAI_MODEL.")
+        if AI_KEY and not MODEL:
+            raise SystemExit("Для ROUTERAI_API_KEY укажите ROUTERAI_MODEL.")
         init()
         print(f"http://127.0.0.1:{PORT} · ЮKassa: {MODE}", flush=True)
         ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

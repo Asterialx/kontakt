@@ -124,12 +124,23 @@ def classify(text, case, history, key, model):
         "Не включай отложенные или отрицаемые работы. Условия, лимиты, противоречия и неясное "
         "согласие всегда clarify. Не определяй цены, диагнозы или правила самостоятельно."
     )
-    body = {"model": model, "max_tokens": 1500, "messages": [
-        {"role": "system", "content": prompt},
-        {"role": "user", "content": json.dumps({"case": case, "history": history, "latest": text},
-                                                ensure_ascii=False)}]}
+    body = {
+        "model": model or "deepseek/deepseek-v4.1-flash-1017",
+        "max_tokens": 1500,
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": json.dumps({"case": case, "history": history, "latest": text},
+                                                    ensure_ascii=False)}],
+    }
     with request(ROUTER, key, body) as response:
         content = json.load(response)["choices"][0]["message"]["content"]
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Router AI не вернул текст ответа.")
+    content = content.strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S).strip()
     return json.loads(content)
 
 

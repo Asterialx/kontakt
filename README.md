@@ -23,7 +23,7 @@ python app.py
 Скопируйте `.env.example` в `.env` рядом с `app.py`. В этом файле укажите локально:
 
 - `ROUTERAI_API_KEY` — обычный ключ API RouterAI.
-- `ROUTERAI_MODEL` — полный ID модели, доступной вашему ключу. Бюджетный пример из [документации RouterAI](https://routerai.ru/pages/flowise-routerai) — `deepseek/deepseek-v4-flash`.
+- `ROUTERAI_MODEL` — полный ID модели, доступной вашему ключу. В шаблоне выбран `deepseek/deepseek-v4.1-flash-1017`. Провайдера выбирает [маршрутизация Router AI](https://routerai.ru/docs/guides/overview/provider-selection).
 - `YOOKASSA_MCP_TOKEN` — токен тестового магазина из бота хакатона.
 - `YOOKASSA_SHOP_ID` — номер тестового магазина. Он служит локальной настройкой, магазин для запроса определяет MCP-токен.
 
