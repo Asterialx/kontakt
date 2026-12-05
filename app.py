@@ -18,7 +18,8 @@ for line in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines() if (ROO
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip())
 
-PROFILE = json.loads((ROOT / "workshop.json").read_text(encoding="utf-8-sig"))
+PROFILE_PATH = ROOT / os.getenv("WORKSHOP_PROFILE", "workshop.json")
+PROFILE = json.loads(PROFILE_PATH.read_text(encoding="utf-8-sig"))
 MODE = os.getenv("PAYMENT_MODE", "mock")
 TOKEN = os.getenv("YOOKASSA_MCP_TOKEN", "")
 SHOP = os.getenv("YOOKASSA_SHOP_ID", "")
@@ -28,6 +29,12 @@ PORT = int(os.getenv("PORT", "8787"))
 DB = os.getenv("REPAIR_DB", str(ROOT / "repair.sqlite3"))
 CLARIFY = "Уточните, какие работы вы выбираете. Условия или лимит сначала нужно согласовать."
 LOCKED = {"PAYMENT_CREATION_UNKNOWN", "PENDING", "PAID", "CANCELED", "REVIEW"}
+ASSETS = {
+    **{f"/assets/{name}.svg": "image/svg+xml" for name in (
+        "paid", "pending", "review", "step-done", "step-active", "step-later")},
+    "/assets/Manrope.ttf": "font/ttf",
+    "/assets/JetBrainsMono.ttf": "font/ttf",
+}
 
 
 class Problem(Exception):
@@ -98,6 +105,10 @@ def cents(value, minimum=0):
     return value
 
 
+def catalog():
+    return {entry["id"]: entry for entry in PROFILE.get("catalog", [])}
+
+
 def create(data):
     case_id = uuid4().hex
     device = field(data, "device", 80)
@@ -108,14 +119,21 @@ def create(data):
     if not isinstance(supplied, list) or not 1 <= len(supplied) <= 8:
         raise Problem("Добавьте от одной до восьми работ.")
     items = []
+    price_list = catalog()
     for entry in supplied:
         if not isinstance(entry, dict):
             raise Problem("Проверьте позиции сметы.")
+        catalog_id = field(entry, "catalog_id", 64)
+        if catalog_id:
+            if catalog_id not in price_list:
+                raise Problem("Позиция уже недоступна в прайсе. Обновите страницу.")
+            entry = price_list[catalog_id]
         name, keyword = field(entry, "name", 94), field(entry, "keyword", 35)
         if not name or not keyword:
             raise Problem("Для каждой работы нужны название и ключевое слово.")
         items.append({"id": str(len(items) + 1), "name": name, "cents": cents(entry.get("cents"), 1),
-                      "keyword": keyword.lower().replace("ё", "е")})
+                      "keyword": keyword.lower().replace("ё", "е"),
+                      **({"catalog_id": catalog_id} if catalog_id else {})})
     deposit = cents(data.get("deposit", 0))
     deposit_id = field(data, "deposit_id", 100)
     if MODE == "live" and bool(deposit) != bool(deposit_id):
@@ -123,7 +141,10 @@ def create(data):
     rules = field(data, "rules", 1600) or PROFILE["rules"]
     case = {"device": device, "diagnosis": diagnosis, "items": items, "deposit": deposit,
             "deposit_id": deposit_id, "rules": rules, "state": "OPEN", "mode": MODE,
-            "messages": [{"role": "agent", "text": f"Здравствуйте! Мастер завершил диагностику. {diagnosis} "
+            "shop_id": SHOP if MODE == "live" else "",
+            "demo": MODE == "mock" and data.get("demo") is True,
+            "messages": [{"role": "agent", "at": now(),
+                         "text": f"Здравствуйте! Мастер завершил диагностику. {diagnosis} "
                          "Расскажу о работах и стоимости. Что хотите уточнить?"}]}
     with closing(connect()) as db, db:
         db.execute("INSERT INTO cases VALUES (?,1,?)", (case_id, encode(case)))
@@ -134,6 +155,8 @@ def create(data):
 def check_mode(case):
     if case["mode"] != MODE:
         raise Problem("Заявка создана в другом платёжном режиме.")
+    if MODE == "live" and case.get("shop_id") != SHOP:
+        raise Problem("Заявка привязана к другому магазину или требует ручной сверки.")
 
 
 def tool(client, case_id, name, args):
@@ -163,6 +186,48 @@ def format_price(amount):
     return f"{price},{kopecks:02d} ₽" if kopecks else f"{price} ₽"
 
 
+def budget_scope(line):
+    if re.search(r"\b(доплат\w*|остат\w*)\b", line):
+        return "due"
+    if re.search(r"\b(весь|всю|все|полн\w*|общ\w*)\s+(ремонт\w*|работ\w*|стоимост\w*|сумм\w*)\b", line):
+        return "total"
+    return None
+
+
+def budget_reply(case, line):
+    normalized = line.lower().replace("ё", "е")
+    previous = case.get("clarification")
+    scope = budget_scope(normalized)
+    if previous and scope and re.fullmatch(r"лимит на (?:всю работу|доплату)\.?", normalized):
+        estimate = previous
+    elif re.search(r"\b(если|лимит|улож\w*|не дороже|при условии|бюджет)\b", normalized):
+        found = re.search(r"\b(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{1,7})\s*(?:₽|руб\w*|[.!?]?$)", normalized)
+        items = [item for item in case["items"] if item["keyword"] in normalized]
+        if not found or len(items) != 1:
+            return None
+        limit = int(re.sub(r"\s", "", found.group(1))) * 100
+        total = items[0]["cents"]
+        deposit = case["deposit"] if MODE == "mock" or not case["deposit"] else None
+        due = max(0, total - deposit) if deposit is not None else None
+        estimate = {"kind": "budget_scope", "limit": limit, "total": total, "due": due}
+    else:
+        return None
+    total, due = estimate["total"], estimate["due"]
+    reply = f"Выбранная работа стоит {format_price(total)}."
+    if due is not None and due != total:
+        reply += f" С зачётом диагностики доплата — {format_price(due)}."
+    if not scope:
+        case["clarification"] = estimate
+        return reply + " Лимит относится ко всей стоимости или к доплате?"
+    case.pop("clarification", None)
+    amount = due if scope == "due" else total
+    if amount is None:
+        return reply + " Для расчёта доплаты сначала нужно проверить платёж за диагностику."
+    if amount > estimate["limit"]:
+        return reply + " В указанный лимит сумма не укладывается. Хотите изменить выбор работ?"
+    return reply + " Сумма укладывается в ваш лимит. Если вы выбираете эту работу, напишите об этом прямо."
+
+
 def message(case_id, case, rev, data):
     if case["state"] in LOCKED:
         raise Problem("Для этой заявки уже зафиксирован результат подтверждения.")
@@ -171,6 +236,13 @@ def message(case_id, case, rev, data):
         raise Problem("Введите сообщение.")
     if len(case["messages"]) > 120:
         raise Problem("Достигнут лимит сообщений заявки.")
+    reply = budget_reply(case, line)
+    if reply is not None:
+        case.pop("draft", None)
+        case["state"] = "OPEN"
+        append_message(case_id, case, rev, line, reply, "clarify")
+        return
+    case.pop("clarification", None)
     # Only workshop facts and dialogue context reach the classifier.
     facts = {key: case[key] for key in ("device", "diagnosis", "rules", "items")}
     try:
@@ -181,7 +253,7 @@ def message(case_id, case, rev, data):
     except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
         intent, evidence = "unavailable", None
     ids = {item["id"] for item in case["items"]}
-    if re.search(r"\b(если|лимит|уложитесь|при условии|до\s+\d)\b", line.lower()):
+    if re.search(r"\b(если|лимит|улож\w*|при условии|не дороже|бюджет|до\s+\d)\b", line.lower()):
         intent = "clarify"
     chosen = (intent == "select" and isinstance(evidence, dict) and bool(evidence)
               and evidence.keys() <= ids
@@ -217,8 +289,15 @@ def message(case_id, case, rev, data):
                              "total": total, "credit": paid, "due": total - paid, "currency": "RUB"}
             case["state"] = "DRAFT"
             reply = "Подготовил смету по выбранным работам. Проверьте состав и сумму доплаты."
-    case["messages"].extend([{"role": "user", "text": line}, {"role": "agent", "text": reply}])
-    update(case_id, rev, case, "message", {"intent": intent if isinstance(intent, str) else "unknown"})
+    append_message(case_id, case, rev, line, reply, intent)
+
+
+def append_message(case_id, case, rev, line, reply, intent):
+    stamp = now()
+    case["last_intent"] = intent
+    case["messages"].extend([{"role": "user", "text": line, "at": stamp},
+                             {"role": "agent", "text": reply, "at": stamp}])
+    update(case_id, rev, case, "message", {"intent": intent})
 
 
 def receipt_args(contact, draft):
@@ -327,7 +406,7 @@ def check(case_id, case, rev):
 
 
 def view(case_id, case, rev):
-    return {**{k: v for k, v in case.items() if k != "deposit_id"}, "id": case_id, "rev": rev}
+    return {**{k: v for k, v in case.items() if k not in {"deposit_id", "shop_id"}}, "id": case_id, "rev": rev}
 
 
 def workshop():
@@ -338,7 +417,10 @@ def workshop():
             case = json.loads(row["data"])
             events = db.execute("SELECT event,detail FROM audit WHERE case_id=? ORDER BY seq",
                                 (row["id"],)).fetchall()
-            listing = {k: case[k] for k in ("device", "state", "mode")}
+            listing = {k: case[k] for k in ("device", "diagnosis", "state", "mode")}
+            listing["clarifying"] = case["state"] == "OPEN" and case.get("last_intent") == "clarify"
+            estimate = case.get("confirmed") or case.get("draft") or {}
+            listing["due"] = estimate.get("due")
             if case["state"] == "PAID":
                 listing.update(order=case["order"], confirmed=case["confirmed"])
             listing.update(id=row["id"], create_calls=sum(e["event"] == "create_payment" for e in events),
@@ -374,8 +456,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send((ROOT / "app.js").read_bytes(), kind="text/javascript; charset=utf-8")
         elif path == "/style.css":
             self.send((ROOT / "style.css").read_bytes(), kind="text/css; charset=utf-8")
+        elif path in ASSETS and (ROOT / path[1:]).is_file():
+            self.send((ROOT / path[1:]).read_bytes(), kind=ASSETS[path])
         elif path == "/api/profile":
             self.send({"name": PROFILE["name"], "subtitle": PROFILE["subtitle"], "demo": PROFILE["demo"],
+                       "catalog": list(catalog().values()),
                        "rules": PROFILE["rules"], "mode": MODE, "ai": bool(AI_KEY),
                        "receipt": MODE == "live" and PROFILE["receipt"]["enabled"]})
         elif path == "/api/workshop":
@@ -437,13 +522,29 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mcp-tools", action="store_true", help="Только MCP initialize и tools/list")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--mcp-tools", action="store_true", help="Только MCP initialize и tools/list")
+    checks.add_argument("--router-check", action="store_true", help="Проверка Router AI на синтетической реплике")
     args = parser.parse_args()
     if args.mcp_tools:
+        if not TOKEN:
+            raise SystemExit("Для tools/list укажите YOOKASSA_MCP_TOKEN в .env.")
         try:
             print(encode(MCPClient(TOKEN).schemas))
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise SystemExit(f"Проверка tools/list не прошла ({type(error).__name__}).")
+    elif args.router_check:
+        if not (AI_KEY and MODEL):
+            raise SystemExit("Для проверки укажите ROUTERAI_API_KEY и ROUTERAI_MODEL в .env.")
+        try:
+            result = classify("Что показала диагностика?",
+                              {"device": "Ноутбук", "diagnosis": "Повреждён разъём питания",
+                               "rules": "", "items": []}, [], AI_KEY, MODEL)
+            if not isinstance(result, dict) or result.get("intent") != "diagnosis":
+                raise ValueError("Модель не распознала вопрос о диагностике.")
+            print("Router AI: вопрос о диагностике распознан.")
+        except (OSError, ValueError, TypeError, IndexError, KeyError) as error:
+            raise SystemExit(f"Проверка Router AI не прошла ({type(error).__name__}).")
     else:
         if MODE not in {"mock", "live"} or (MODE == "live" and not (TOKEN and SHOP.isdigit())):
             raise SystemExit("Для live нужны YOOKASSA_MCP_TOKEN и числовой YOOKASSA_SHOP_ID.")

@@ -56,12 +56,15 @@ class LocalFlow(unittest.TestCase):
     def test_browser_endpoints_and_persistent_payment(self):
         self.assertIn(b'id="app"', self.send("/", raw=True))
         self.assertIn(b"function client", self.send("/app.js", raw=True))
+        self.assertIn(b"<svg", self.send("/assets/step-active.svg", raw=True))
+        self.assertGreater(len(self.send("/assets/Manrope.ttf", raw=True)), 10000)
         case_id = self.send("/api/c", app.PROFILE["demo"])["id"]
         path = "/api/c/" + case_id
         self.assertIn(b'id="app"', self.send("/c/" + case_id, raw=True))
         selection = {"text": "Разъём меняйте. Батарею оставьте как есть."}
         state = self.send(path + "/message", {"text": "Что показала диагностика?"})
         self.assertEqual(state["messages"][-1]["text"], app.PROFILE["demo"]["diagnosis"])
+        self.assertIn("at", state["messages"][-1])
         state = self.send(path + "/message", selection)
         self.assertEqual(state["draft"]["due"], 250000)
         stale = state["draft"]["id"]
@@ -92,6 +95,43 @@ class LocalFlow(unittest.TestCase):
         self.assertEqual(paid["order"], again["order"])
         self.assertEqual(paid["order"], self.send("/api/workshop")[0]["order"])
         self.assertEqual(self.send("/api/workshop")[0]["create_calls"], 1)
+
+    def test_budget_question_stops_payment_and_catalog_sets_the_price(self):
+        source = self.send("/api/profile")["catalog"][0]
+        # A submitted amount is ignored when the workshop selected a catalog entry.
+        case_id = self.send("/api/c", {**app.PROFILE["demo"],
+            "items": [{"catalog_id": source["id"], "name": "Другая цена", "cents": 1}]})["id"]
+        path = "/api/c/" + case_id
+        self.assertEqual(self.send(path)["items"][0]["cents"], source["cents"])
+        result = self.send(path + "/message", {"text": "Заменим разъём, если уложимся в 3 000 ₽."})
+        self.assertEqual(result["state"], "OPEN")
+        self.assertEqual(result["clarification"]["kind"], "budget_scope")
+        self.assertEqual(result["clarification"]["total"], 350000)
+        self.assertEqual(result["clarification"]["due"], 250000)
+        result = self.send(path + "/message", {"text": "Лимит на доплату."})
+        self.assertEqual(result["state"], "OPEN")
+        self.assertNotIn("draft", result)
+        self.assertIn("укладывается", result["messages"][-1]["text"])
+        self.assertEqual(self.send("/api/workshop")[0]["create_calls"], 0)
+        self.assertTrue(self.send("/api/workshop")[0]["clarifying"])
+
+    def test_second_workshop_profile_is_used_at_startup(self):
+        profile_path = app.ROOT / f"test-profile-{uuid4().hex}.json"
+        self.addCleanup(profile_path.unlink, missing_ok=True)
+        new_profile = {**app.PROFILE, "name": "Профиль телефонов", "catalog": [
+            {"id": "display", "name": "Замена дисплея", "keyword": "дисплей", "cents": 790000}
+        ]}
+        profile_path.write_text(app.encode(new_profile), encoding="utf-8")
+        self.stop(self.process)
+        self.env["WORKSHOP_PROFILE"] = str(profile_path)
+        self.start()
+        profile = self.send("/api/profile")
+        self.assertEqual(profile["name"], new_profile["name"])
+        self.assertEqual(profile["catalog"], new_profile["catalog"])
+        case_id = self.send("/api/c", {"device": "Телефон", "diagnosis": "Повреждён дисплей",
+                                      "items": [{"catalog_id": "display"}]})["id"]
+        selection = self.send("/api/c/" + case_id + "/message", {"text": "Дисплей меняйте."})
+        self.assertEqual(selection["draft"]["due"], 790000)
 
 
 class ProviderFailure(unittest.TestCase):
