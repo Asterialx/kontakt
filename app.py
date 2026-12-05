@@ -4,7 +4,6 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -549,11 +548,10 @@ def finance_summary():
                 })
         return {"mode": MODE, "payments_cents": total, "refunds_cents": 0, "net_cents": total, "payments": payments}
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        f_pay = pool.submit(lambda: MCPClient(TOKEN).call("get_payments", {"status": "succeeded", "limit": 50}))
-        f_ref = pool.submit(lambda: MCPClient(TOKEN).call("get_refunds", {"limit": 50}))
-        f_rec = pool.submit(lambda: MCPClient(TOKEN).call("get_receipts", {"limit": 50}))
-        pay_res, ref_res, rec_res = f_pay.result(), f_ref.result(), f_rec.result()
+    mcp = MCPClient(TOKEN)
+    pay_res = mcp.call("get_payments", {"status": "succeeded", "limit": 50})
+    ref_res = mcp.call("get_refunds", {"limit": 50})
+    rec_res = mcp.call("get_receipts", {"limit": 50})
 
     refunded_by_pay = {}
     refunds_total = 0
