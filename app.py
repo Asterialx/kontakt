@@ -330,7 +330,9 @@ def message(case_id, case, rev, data):
             case["draft"] = {"id": uuid4().hex, "items": items, "evidence": evidence,
                              "total": total, "credit": paid, "due": total - paid, "currency": "RUB"}
             case["state"] = "DRAFT"
-            reply = "Подготовил смету по выбранным работам. Проверьте состав и сумму доплаты."
+            reply = (model_reply.strip()
+                     if isinstance(model_reply, str) and 2 <= len(model_reply.strip()) <= 600
+                     else "Подготовил смету по выбранным работам. Проверьте состав и сумму доплаты.")
     append_message(case_id, case, rev, line, reply, intent)
 
 
