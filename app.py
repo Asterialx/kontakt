@@ -498,6 +498,27 @@ def workshop():
     return listings
 
 
+def recent_payments():
+    if MODE != "live" or not TOKEN:
+        return []
+    result = MCPClient(TOKEN).call("get_payments", {"status": "succeeded", "limit": 10})
+    found = []
+    for item in result.get("items") or []:
+        amount = item.get("amount") or {}
+        if amount.get("currency") == "RUB" and isinstance(amount.get("value"), str):
+            try:
+                value_cents = round(float(amount["value"]) * 100)
+            except ValueError:
+                continue
+            if value_cents > 0 and isinstance(item.get("id"), str):
+                found.append({
+                    "id": item["id"],
+                    "cents": value_cents,
+                    "description": item.get("description") or "Платёж ЮKassa",
+                })
+    return found
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, value, status=200, kind="application/json; charset=utf-8"):
         payload = value if isinstance(value, bytes) else encode(value).encode()
@@ -534,6 +555,11 @@ class Handler(BaseHTTPRequestHandler):
                        "receipt": MODE == "live" and PROFILE["receipt"]["enabled"]})
         elif path == "/api/workshop":
             self.send(workshop())
+        elif path == "/api/payments":
+            try:
+                self.send(recent_payments())
+            except (OSError, ValueError, KeyError, TypeError):
+                self.send({"error": "Не удалось получить платежи из ЮKassa."}, 502)
         elif re.fullmatch(r"/api/c/[a-f0-9]{32}", path):
             case_id = path.rsplit("/", 1)[-1]
             try:

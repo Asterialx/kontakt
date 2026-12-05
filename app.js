@@ -245,14 +245,25 @@ async function workshop(screen) {
   const rows = el("div", { className: "rows" });
   (demo.items || [{}]).forEach(item => row(rows, item));
   const depositInput = input("Оплаченная диагностика, ₽", "deposit", demo.deposit ? demo.deposit / 100 : "");
-  Object.assign(depositInput.querySelector("input"), { type: "number", min: "0", step: "0.01", placeholder: "0" });
+  const depositNumber = Object.assign(depositInput.querySelector("input"), { type: "number", min: "0", step: "0.01", placeholder: "0" });
+  const depositIdInput = profile.mode === "live" ? input("ID платежа за диагностику", "deposit_id") : null;
+  const paymentPicker = profile.mode === "live" ? el("select", { ariaLabel: "Выбрать предоплату из ЮKassa" }) : null;
+  if (paymentPicker && depositIdInput) {
+    paymentPicker.onchange = () => {
+      const opt = paymentPicker.selectedOptions[0];
+      if (!paymentPicker.value) return;
+      depositIdInput.querySelector("input").value = paymentPicker.value;
+      depositNumber.value = Number(opt.dataset.cents || 0) / 100;
+    };
+  }
   const form = el("form", { className: "side work-form" }, h("h2", "Новая заявка"),
     input("Устройство", "device", demo.device), input("Диагноз мастера", "diagnosis", demo.diagnosis, true),
     el("div", { className: "section-head" }, h("h3", "Работы"),
       button("+ Добавить", () => { if (rows.children.length < 8) row(rows); }, "quiet")),
     rows,
+    ...(paymentPicker ? [el("label", {}, "Предоплата из ЮKassa", paymentPicker)] : []),
     depositInput,
-    ...(profile.mode === "live" ? [input("ID платежа за диагностику", "deposit_id")] : []),
+    ...(depositIdInput ? [depositIdInput] : []),
     input("Правило оплаты", "rules", profile.rules, true),
     el("button", { type: "submit", className: "primary", textContent: "Создать заявку" }));
   const outcome = el("div", { role: "status", className: "form-outcome" });
@@ -269,6 +280,22 @@ async function workshop(screen) {
         audit)));
   async function refresh() {
     const cases = await api("/api/workshop");
+    if (paymentPicker) {
+      api("/api/payments").then(payments => {
+        const current = paymentPicker.value;
+        paymentPicker.replaceChildren(
+          el("option", { value: "", textContent: payments.length ? "Выбрать платёж из ЮKassa…" : "Успешных платежей пока нет" }),
+          ...payments.map(item => {
+            const opt = el("option", {
+              value: item.id,
+              textContent: `${rub(item.cents)} · ${item.description} (${item.id.slice(0, 8)})`,
+            });
+            opt.dataset.cents = String(item.cents);
+            return opt;
+          }));
+        if (current) paymentPicker.value = current;
+      }).catch(() => {});
+    }
     const paid = cases.filter(item => item.order);
     const table = el("table", { ariaLabel: "Заявки мастерской" },
       el("thead", {}, el("tr", {}, ...["Заказ", "Устройство и неисправность", "Статус", "Сумма"]
