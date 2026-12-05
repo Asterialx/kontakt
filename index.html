@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Приёмная мастерской</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/">◆ <span id="brand">Мастерская</span></a>
+    <a class="nav" href="/workshop">Панель мастерской</a></header>
+  <main id="app"><p>Загружаем приёмную…</p></main>
+  <template id="row">
+    <div class="fields">
+      <label>Работа<input name="name" required maxlength="94"></label>
+      <label>Ключевое слово<input name="keyword" required maxlength="35"></label>
+      <label>Цена, ₽<input name="price" type="number" step=".01" min=".01" max="1000000" required></label>
+      <button type="button" class="secondary remove" aria-label="Удалить работу">×</button>
+    </div>
+  </template>
+</body>
+</html>
