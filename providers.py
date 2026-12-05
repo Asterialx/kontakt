@@ -44,6 +44,10 @@ def matches(payment, payment_id, cents):
             and Decimal(value) * 100 == cents)
 
 
+class MCPToolError(ValueError):
+    pass
+
+
 class MCPClient:
     def __init__(self, token):
         if not token:
@@ -111,7 +115,8 @@ class MCPClient:
         self.prepare(name, args)
         result = self.rpc("tools/call", {"name": name, "arguments": args})
         if result.get("isError"):
-            raise ValueError("Инструмент MCP вернул ошибку.")
+            details = "; ".join(block.get("text", "") for block in result.get("content", []) if block.get("text"))
+            raise MCPToolError(f"ЮKassa MCP отклонил операцию: {details or 'ошибка параметров'}.")
         data = result.get("structuredContent")
         if data is None:
             blocks = [block["text"] for block in result.get("content", []) if block["type"] == "text"]

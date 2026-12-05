@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from providers import MCPClient, classify, matches, money
+from providers import MCPClient, MCPToolError, classify, matches, money
 
 ROOT = Path(__file__).resolve().parent
 for line in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines() if (ROOT / ".env").exists() else []:
@@ -373,7 +373,9 @@ def checkout_url(payment):
     if isinstance(href, str):
         link = urlsplit(href)
         host = link.hostname or ""
-        if link.scheme == "https" and (host == "yookassa.ru" or host.endswith(".yookassa.ru")):
+        if link.scheme == "https" and (
+            host in {"yookassa.ru", "yoomoney.ru"} or host.endswith((".yookassa.ru", ".yoomoney.ru"))
+        ):
             return href
     return None
 
@@ -420,6 +422,12 @@ def confirm(case_id, case, rev, data):
     else:
         try:
             payment = tool(client, case_id, "create_payment", args)
+        except MCPToolError as error:
+            case["state"] = "DRAFT"
+            case.pop("confirmed", None)
+            case.pop("attempt", None)
+            update(case_id, rev, case, "create_payment_rejected", {"reason": str(error)})
+            raise Problem(str(error)) from None
         except (OSError, ValueError, KeyError, TypeError):
             return
     payment_id = payment.get("id")

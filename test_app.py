@@ -239,6 +239,38 @@ class ProviderFailure(unittest.TestCase):
             self.assertEqual(app.workshop()[0]["create_calls"], 1)
             self.assertNotIn("order", app.workshop()[0])
 
+    def test_mcp_tool_rejection_keeps_draft_and_yoomoney_url_is_accepted(self):
+        self.assertEqual(
+            app.checkout_url({"confirmation_url": "https://yoomoney.ru/checkout/payments/v2/contract?orderId=1"}),
+            "https://yoomoney.ru/checkout/payments/v2/contract?orderId=1",
+        )
+        self.assertIsNone(app.checkout_url({"confirmation_url": "https://evil.example/pay"}))
+
+        class RejectingMCP:
+            def __init__(self, _token):
+                pass
+
+            def prepare(self, _name, _args):
+                pass
+
+            def call(self, _name, _args):
+                raise app.MCPToolError("invalid_request")
+
+        db = app.ROOT / f"test-{uuid4().hex}.sqlite3"
+        self.addCleanup(db.unlink, missing_ok=True)
+        with patch.multiple(app, DB=str(db), MODE="live", MCPClient=RejectingMCP, AI_KEY=""):
+            app.init()
+            case_id = app.create({**app.PROFILE["demo"], "deposit": 0})
+            rev, case = app.read(case_id)
+            app.message(case_id, case, rev, {"text": "Разъём меняйте."})
+            rev, case = app.read(case_id)
+            consent = {"draft_id": case["draft"]["id"], "contact": "sample@example.com"}
+            with self.assertRaises(app.Problem):
+                app.confirm(case_id, case, rev, consent)
+            _, reloaded = app.read(case_id)
+            self.assertEqual(reloaded["state"], "DRAFT")
+            self.assertNotIn("attempt", reloaded)
+
 
 if __name__ == "__main__":
     unittest.main()
