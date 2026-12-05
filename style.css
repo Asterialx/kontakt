@@ -281,7 +281,11 @@ td:nth-child(3) { min-width: 115px; }
 .metric { background: var(--white); border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; }
 .metric .amount { font-size: 18px; }
 .finance-table { min-width: 0; }
-.finance-table :is(th, td) { padding: 10px 8px; vertical-align: top; }
+.finance-table :is(th, td) { padding: 11px 10px; vertical-align: middle; }
+.finance-table :is(th, td):nth-child(3) { text-align: right; white-space: nowrap; }
+.finance-table :is(th, td):last-child { text-align: right; white-space: nowrap; }
+.finance-table .quiet { padding: 6px 12px; background: var(--white); border: 1px solid var(--line); font-size: 12px; }
+.finance-table .quiet:hover { background: var(--hover); }
 .refund-box { margin-top: 8px; padding: 10px; background: var(--white); border-radius: 8px; border: 1px solid var(--line); display: grid; gap: 8px; min-width: 185px; text-align: left; }
 .refund-box label { margin-bottom: 0; }
 .case-number a { font-size: 13px; text-decoration: none; }
